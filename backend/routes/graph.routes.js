@@ -58,6 +58,9 @@ import {
     saveDofCategoryTables,
     saveDofSignatories,
     listDofBillingDrafts,
+    createLibiBilling,
+    getLibiTables,
+    saveLibiTables,
 } from "#utils/graphClient.js";
 import { Router } from "express";
 
@@ -156,6 +159,15 @@ graphRouter.post('/editor/create/:code/depdev-iva', clientAccessMiddleware, shar
 graphRouter.patch('/editor/depdev-iva/:fileId/setup', sharepointFileAccessMiddleware, setupDepdevIvaBilling)
 graphRouter.get('/editor/depdev-iva/:fileId/tables', sharepointFileAccessMiddleware, getDepdevIvaTables)
 graphRouter.patch('/editor/depdev-iva/:fileId/save', sharepointFileAccessMiddleware, saveDepdevIvaTables)
+
+// LIBI BILLING
+
+/** POST /editor/create/:code/libi - Create or update LIBI year workbook for the selected month */
+graphRouter.post('/editor/create/:code/libi', clientAccessMiddleware, createLibiBilling)
+/** GET /editor/libi/:fileId/tables - Read LIBI worksheet rows for the selected month */
+graphRouter.get('/editor/libi/:fileId/tables', sharepointFileAccessMiddleware, getLibiTables)
+/** PATCH /editor/libi/:fileId/save - Save LIBI per-row UT/OT/ND/SOA values */
+graphRouter.patch('/editor/libi/:fileId/save', sharepointFileAccessMiddleware, saveLibiTables)
 
 // DOF BILLING
 

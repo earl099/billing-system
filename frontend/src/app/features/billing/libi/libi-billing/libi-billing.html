@@ -1,0 +1,144 @@
+<section class="libi-billing-container" aria-labelledby="libi-billing-title">
+  <header class="libi-header">
+    <div>
+      <p class="eyebrow">LIBI billing</p>
+      <h1 id="libi-billing-title">LIBI Billing</h1>
+      <p>Generate the monthly worksheets in the year template, then enter UT/OT/ND and SOA values per row.</p>
+    </div>
+    <button mat-stroked-button type="button" (click)="goToDashboard()">Dashboard</button>
+  </header>
+
+  @switch (step()) {
+    @case ('setup') {
+      <mat-card class="libi-panel">
+        <mat-card-header>
+          <mat-card-title>Generate Monthly Worksheets</mat-card-title>
+        </mat-card-header>
+        <mat-card-content class="setup-grid">
+          <mat-form-field appearance="outline">
+            <mat-label>Year</mat-label>
+            <mat-select [ngModel]="selectedYear()" (ngModelChange)="selectedYear.set($event)">
+              @for (year of yearOptions; track year) {
+                <mat-option [value]="year">{{ year }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+
+          <mat-form-field appearance="outline">
+            <mat-label>Month</mat-label>
+            <mat-select [ngModel]="selectedMonth()" (ngModelChange)="selectedMonth.set($event)">
+              @for (month of monthOptions; track month.value) {
+                <mat-option [value]="month.value">{{ month.label }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+
+          <div class="actions">
+            <button mat-raised-button color="primary" (click)="generateBilling()">Generate / Open</button>
+          </div>
+        </mat-card-content>
+      </mat-card>
+    }
+
+    @case ('loading') {
+      <div class="loading-state" role="status" aria-live="polite">
+        <mat-spinner diameter="48"></mat-spinner>
+        <p>Preparing LIBI billing workbook...</p>
+      </div>
+    }
+
+    @case ('editing') {
+      <mat-card class="libi-panel">
+        <mat-card-header>
+          <mat-card-title>{{ fileName() || 'LIBI Billing' }}</mat-card-title>
+          <mat-card-subtitle>{{ periodLabel() }}</mat-card-subtitle>
+        </mat-card-header>
+        <mat-card-content>
+          <mat-tab-group>
+            @for (role of ['office', 'driver']; track role) {
+              <mat-tab [label]="role === 'office' ? 'Office Staff' : 'Driver'">
+                @if (getSheet($any(role)); as sheet) {
+                  <div class="sheet-meta">
+                    <mat-form-field appearance="outline">
+                      <mat-label>Billing Period</mat-label>
+                      <input matInput [ngModel]="sheet.billingPeriod" (ngModelChange)="updateBillingPeriod($any(role), $event)" />
+                    </mat-form-field>
+                    <mat-form-field appearance="outline">
+                      <mat-label>SOA Number</mat-label>
+                      <input matInput [ngModel]="sheet.soa" (ngModelChange)="updateSoa($any(role), $event)" />
+                    </mat-form-field>
+                  </div>
+
+                  <div class="table-wrap">
+                    <table class="libi-table">
+                      <thead>
+                        <tr>
+                          <th>Name</th>
+                          <th>Position</th>
+                          <th>Payroll Period</th>
+                          @for (field of fields; track field.key) {
+                            <th>{{ fieldHeader($any(role), field.key) }}</th>
+                          }
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (row of sheet.rows; track row.row; let i = $index) {
+                          <tr>
+                            <td>{{ row.name }}</td>
+                            <td>{{ row.position }}</td>
+                            <td>{{ row.payrollPeriod }}</td>
+                            @for (field of fields; track field.key) {
+                              <td>
+                                <input
+                                  class="time-input"
+                                  [ngModel]="row.inputs[field.key]?.value || ''"
+                                  (ngModelChange)="updateInput($any(role), i, field.key, $event)"
+                                  (blur)="commitInput($any(role), i, field.key)"
+                                  [placeholder]="fieldPlaceholder($any(role), field.key)"
+                                />
+                              </td>
+                            }
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                } @else {
+                  <p class="empty-state">No worksheet found for this role.</p>
+                }
+              </mat-tab>
+            }
+          </mat-tab-group>
+
+          <div class="actions">
+            <button mat-raised-button color="primary" (click)="save()">Save</button>
+            <button mat-button type="button" (click)="openInSharePoint()" [disabled]="!editUrl()">Open in SharePoint</button>
+          </div>
+        </mat-card-content>
+      </mat-card>
+    }
+
+    @case ('saving') {
+      <div class="loading-state" role="status" aria-live="polite">
+        <mat-spinner diameter="48"></mat-spinner>
+        <p>Saving LIBI billing data...</p>
+      </div>
+    }
+
+    @case ('done') {
+      <mat-card class="libi-panel">
+        <mat-card-header>
+          <mat-card-title>LIBI Billing Saved</mat-card-title>
+        </mat-card-header>
+        <mat-card-content>
+          <p>{{ fileName() }} has been updated.</p>
+          <div class="actions">
+            <button mat-raised-button color="primary" (click)="openInSharePoint()">Open in SharePoint</button>
+            <button mat-button (click)="step.set('editing')">Back to Editing</button>
+            <button mat-button (click)="goToDashboard()">Dashboard</button>
+          </div>
+        </mat-card-content>
+      </mat-card>
+    }
+  }
+</section>

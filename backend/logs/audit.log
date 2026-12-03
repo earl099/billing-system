@@ -1944,3 +1944,105 @@
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
   "userId": "anonymous"
 }
+2026-11-25 17:42:42 [warn]: HTTP Request {
+  "method": "GET",
+  "path": "/auth/me",
+  "status": 401,
+  "duration": "6ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "anonymous"
+}
+2026-11-25 17:42:49 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/auth/login",
+  "status": 400,
+  "duration": "9ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "anonymous"
+}
+2026-12-01 09:31:05 [error]: DB connection error: connect ECONNREFUSED ::1:27017, connect ECONNREFUSED 127.0.0.1:27017 - MongooseServerSelectionError: connect ECONNREFUSED ::1:27017, connect ECONNREFUSED 127.0.0.1:27017
+    at _handleConnectionErrors (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\lib\connection.js:1180:11)
+    at NativeConnection.openUri (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\lib\connection.js:1111:11)
+2026-12-01 10:41:48 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 500,
+  "duration": "3587ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "6af3df9965945b790ec804ff"
+}
+2026-12-01 12:59:11 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 500,
+  "duration": "3970ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "6af3df9965945b790ec804ff"
+}
+2026-12-01 13:09:21 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 500,
+  "duration": "4216ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "6af3df9965945b790ec804ff"
+}
+2026-12-02 14:14:06 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 401,
+  "duration": "23ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "anonymous"
+}
+2026-12-02 14:19:03 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 500,
+  "duration": "15189ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "6af3df9965945b790ec804ff"
+}
+2026-12-02 14:21:07 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 500,
+  "duration": "96648ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "6af3df9965945b790ec804ff"
+}
+2026-12-02 14:21:30 [warn]: HTTP Request {
+  "method": "POST",
+  "path": "/editor/create/LIBI/libi",
+  "status": 500,
+  "duration": "45145ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "6af3df9965945b790ec804ff"
+}
+2026-12-03 13:36:23 [warn]: HTTP Request {
+  "method": "GET",
+  "path": "/auth/me",
+  "status": 401,
+  "duration": "55ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "anonymous"
+}
+2026-12-03 13:36:23 [warn]: HTTP Request {
+  "method": "GET",
+  "path": "/client/list",
+  "status": 401,
+  "duration": "431ms",
+  "ip": "::ffff:127.0.0.1",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+  "userId": "anonymous"
+}

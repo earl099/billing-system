@@ -30,6 +30,13 @@ import {
     DOF_FORMULA_INDICES,
     DOF_DAY_FORMULA_INDICES,
 } from '#config/dof.config.js'
+import {
+    LIBI_TEMPLATES,
+    LIBI_DRAFTS,
+    LIBI_SHEET_ROLES,
+    LIBI_INPUT_FIELDS,
+    LIBI_TIME_FORMAT,
+} from '#config/libi.config.js'
 
 /** Upper bound for any single throttle/backoff wait */
 const THROTTLE_WAIT_CAP_MS = 60000
@@ -3781,6 +3788,932 @@ export async function saveDepdevIvaTables(req, res) {
     } catch (err) {
         console.error(err?.response?.data || err)
         res.status(500).json({ message: 'Failed to save DepDev IV-A billing data' })
+    }
+}
+
+
+
+
+// ==========================================
+// LIBI BILLING FUNCTIONS
+// ==========================================
+
+function libiColumnLetter(index) {
+    let s = ''
+    index += 1
+    while (index > 0) {
+        const m = (index - 1) % 26
+        s = String.fromCharCode(65 + m) + s
+        index = Math.floor((index - 1) / 26)
+    }
+    return s
+}
+
+function libiNormalizeHeader(value) {
+    return String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function libiParseTimeParts(value) {
+    const text = String(value ?? '').trim()
+    if (!text) return null
+    const match = text.match(/^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$/)
+    if (!match) return null
+    return {
+        hours: Number(match[1]),
+        minutes: Number(match[2]),
+        seconds: Number(match[3] ?? '0'),
+    }
+}
+
+function libiTimePartsToMinutes(parts) {
+    return parts.hours * 60 + parts.minutes + parts.seconds / 60
+}
+
+function libiParseTimeToExcelDays(value) {
+    const parts = libiParseTimeParts(value)
+    if (!parts) {
+        if (String(value ?? '').trim() === '') return null
+        throw new Error(`Invalid time format "${value}". Expected [h]:mm:ss or hh:mm.`)
+    }
+    return libiTimePartsToMinutes(parts) / 1440
+}
+
+function libiFormatHms(totalMinutes) {
+    const totalSeconds = Math.max(0, Math.round(Number(totalMinutes || 0) * 60))
+    const hours = Math.floor(totalSeconds / 3600)
+    const minutes = Math.floor((totalSeconds % 3600) / 60)
+    const seconds = totalSeconds % 60
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+function libiMinutesToTimeString(minutesValue) {
+    return libiFormatHms(Number(minutesValue || 0))
+}
+
+function libiExcelDaysToTimeString(days) {
+    return libiFormatHms(Number(days || 0) * 24 * 60)
+}
+
+function libiDisplayRule(roleKey, fieldKey) {
+    if (fieldKey === 'undertime') return { kind: 'minutes', label: 'Total undertime (minutes)', placeholder: '4:00:00 -> 240', storage: 'minutes', numberFormat: '_(* #,##0_);_(* (#,##0);_(* "-"??_);_(@_)' }
+    if (roleKey === 'office' && ['regOt', 'restdOt', 'rotNd'].includes(fieldKey)) {
+        return { kind: 'decimalHours30', label: 'Hours (30-min)', placeholder: '1:30:00 -> 1.5', storage: 'hours', numberFormat: '0.##' }
+    }
+    if (roleKey === 'driver' && ['regOt', 'restdOt', 'rotNd'].includes(fieldKey)) {
+        return { kind: 'hmsMinute', label: '[hh]:mm:ss', placeholder: '0:00:00', storage: 'dayFraction', numberFormat: LIBI_TIME_FORMAT }
+    }
+    return { kind: 'hms', label: '[h]:mm:ss', placeholder: '0:00:00', storage: 'dayFraction', numberFormat: LIBI_TIME_FORMAT }
+}
+
+function libiNormalizeDecimalString(value) {
+    const text = String(value ?? '').trim()
+    if (!text) return ''
+    const num = Number(text)
+    if (!Number.isFinite(num)) return text
+    return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(4)))
+}
+
+function libiParseDisplayValue(value, roleKey, fieldKey) {
+    const text = String(value ?? '').trim()
+    if (!text) return null
+    const rule = libiDisplayRule(roleKey, fieldKey)
+    const parts = libiParseTimeParts(text)
+
+    if (rule.kind === 'minutes') {
+        if (parts) return String(Math.round(libiTimePartsToMinutes(parts)))
+        if (/^\d+(\.\d+)?$/.test(text)) return String(Math.round(Number(text)))
+        throw new Error(`Invalid undertime "${value}". Expected H:MM:SS or minutes.`)
+    }
+
+    if (rule.kind === 'decimalHours30') {
+        let hours = null
+        if (parts) hours = libiTimePartsToMinutes(parts) / 60
+        else if (/^\d+(\.\d+)?$/.test(text)) hours = Number(text)
+        if (hours === null || !Number.isFinite(hours) || hours < 0) {
+            throw new Error(`Invalid overtime "${value}". Expected H:MM:SS or decimal hours.`)
+        }
+        const floored = Math.floor((hours * 60) / 30) * 30 / 60
+        return libiNormalizeDecimalString(floored)
+    }
+
+    if (rule.kind === 'hmsMinute') {
+        if (parts) return libiFormatHms(Math.floor(libiTimePartsToMinutes(parts)))
+        if (/^\d+(\.\d+)?$/.test(text)) return libiFormatHms(Math.floor(Number(text) * 60))
+        throw new Error(`Invalid overtime "${value}". Expected H:MM:SS.`)
+    }
+
+    if (parts) return libiFormatHms(libiTimePartsToMinutes(parts))
+    if (/^\d+(\.\d+)?$/.test(text)) return libiFormatHms(Number(text) * 60)
+    throw new Error(`Invalid time "${value}". Expected H:MM:SS.`)
+}
+
+function libiStorageToDisplay(rawValue, semantic, roleKey, fieldKey) {
+    if (rawValue === '' || rawValue === null || rawValue === undefined) return ''
+    const numeric = Number(rawValue)
+    if (!Number.isFinite(numeric)) return String(rawValue ?? '')
+    const rule = libiDisplayRule(roleKey, fieldKey)
+    const detected = semantic === 'dayFraction' ? 'dayFraction' : 'minutes'
+    const minutes = detected === 'dayFraction' ? numeric * 24 * 60 : numeric
+
+    if (rule.kind === 'minutes') return String(Math.round(minutes))
+    if (rule.kind === 'decimalHours30') return libiNormalizeDecimalString(Math.floor(minutes / 30) * 30 / 60)
+    if (rule.kind === 'hmsMinute') return libiFormatHms(Math.floor(minutes))
+    return libiFormatHms(minutes)
+}
+
+function libiDisplayToStorage(displayValue, roleKey, fieldKey) {
+    const canonical = libiParseDisplayValue(displayValue, roleKey, fieldKey)
+    if (canonical === null) return null
+    const rule = libiDisplayRule(roleKey, fieldKey)
+    let minutes = 0
+    if (rule.kind === 'minutes') minutes = Number(canonical)
+    else if (rule.kind === 'decimalHours30') minutes = Number(canonical) * 60
+    else minutes = libiTimePartsToMinutes(libiParseTimeParts(canonical))
+
+    if (rule.storage === 'minutes') return Math.round(minutes)
+    if (rule.storage === 'hours') return Number((minutes / 60).toFixed(6))
+    return minutes / 1440
+}
+
+function libiPeriodForMonth(year, month) {
+    const dt = new Date(Date.UTC(year, month - 1, 1))
+    const monthName = dt.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prev = new Date(Date.UTC(year, month - 2, 1))
+    const prevMonthName = prev.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prevYear = prev.getUTCFullYear()
+    return {
+        month,
+        year,
+        monthName,
+        shortMonth: dt.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }),
+        label: `${prevMonthName} 26 - ${monthName} 25, ${year}`,
+        billingPeriodText: `FOR THE PERIOD OF ${prevMonthName} 26 - ${monthName} 25, ${year}`,
+        prevMonthName,
+        prevYear,
+    }
+}
+
+function libiSoaNo(year, month, roleKey) {
+    const mm = String(month).padStart(2, '0')
+    if (roleKey === 'driver') return `LIB-MSS-${year}-${mm}-25-2`
+    if (roleKey === 'office') return `LIB-MSS-${year}-${mm}-25-1`
+    return `LIB-MSS-${year}-${mm}-25`
+}
+
+function libiPayrollPeriods(year, month) {
+    const dt = new Date(Date.UTC(year, month - 1, 1))
+    const monthName = dt.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prev = new Date(Date.UTC(year, month - 2, 1))
+    const prevMonthName = prev.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prevYear = prev.getUTCFullYear()
+    return {
+        first: `${prevMonthName} 26 - ${monthName} 10, ${year}`,
+        second: `${monthName} 11-25, ${year}`,
+    }
+}
+
+function libiSheetName(shortMonth, roleKey) {
+    const role = LIBI_SHEET_ROLES[roleKey]
+    return `${shortMonth}${role.nameSuffix}`
+}
+
+function libiRoleForSheetName(name) {
+    const normalized = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    if (normalized.includes('office staff')) return 'office'
+    if (normalized.endsWith('driver') || normalized.includes(' driver')) return 'driver'
+    return null
+}
+
+function libiSheetMonth(name) {
+    const m = String(name || '').trim().match(/^([A-Za-z]{3})/)
+    return m ? m[1].toLower() : ''
+}
+
+async function libiFindItemByName(siteId, folderPath, name) {
+    const res = await graphRequest('GET', `/sites/${siteId}/drive/root:/${folderPath}:/children`)
+    return res.data.value.find(item => item.name === name)
+}
+
+async function libiGetOrCreateFolder(siteId, folderPath) {
+    try {
+        const res = await graphRequest('GET', `/sites/${siteId}/drive/root:/${folderPath}`)
+        return res.data
+    } catch (err) {
+        if (err?.response?.status !== 404) throw err
+        const parts = folderPath.split('/').filter(Boolean)
+        let parentId = null
+        let currentPath = ''
+        for (const part of parts) {
+            currentPath += `/${part}`
+            try {
+                const existing = await graphRequest('GET', `/sites/${siteId}/drive/root:${currentPath}`)
+                parentId = existing.data.id
+            } catch (innerErr) {
+                if (innerErr?.response?.status !== 404) throw innerErr
+                const parent = parentId
+                    ? await graphRequest('GET', `/sites/${siteId}/drive/items/${parentId}`)
+                    : await graphRequest('GET', `/sites/${siteId}/drive/root`)
+                const created = await graphRequest('POST', `/sites/${siteId}/drive/items/${parent.data.id}/children`, {
+                    name: part,
+                    folder: {},
+                    '@microsoft.graph.conflictBehavior': 'fail',
+                })
+                parentId = created.data.id
+            }
+        }
+        const finalRes = await graphRequest('GET', `/sites/${siteId}/drive/root:/${folderPath}`)
+        return finalRes.data
+    }
+}
+
+async function libiCopyWorkbookFile(siteId, sourceItemId, destFolderId, fileName) {
+    await graphRequest('POST', `/sites/${siteId}/drive/items/${sourceItemId}/copy`, {
+        name: fileName,
+        parentReference: { id: destFolderId },
+    }, { validateStatus: s => s === 202 })
+
+    for (let i = 0; i < 15; i++) {
+        await new Promise(r => setTimeout(r, 1500))
+        const children = await graphRequest('GET', `/sites/${siteId}/drive/items/${destFolderId}/children`)
+        const found = children.data.value.find(f => f.name === fileName)
+        if (found) return found
+    }
+    throw new Error(`Copied workbook ${fileName} not found`)
+}
+
+async function libiListWorksheets(siteId, fileId, sessionId) {
+    const res = await graphRequest('GET', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets`, null, {
+        headers: sessionId ? { 'workbook-session-id': sessionId } : {},
+    })
+    return res.data.value || []
+}
+
+async function libiGetUsedRange(siteId, fileId, sheetName, sessionId) {
+    return graphRequest('GET', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')/usedRange(valuesOnly=false)`, null, {
+        headers: sessionId ? { 'workbook-session-id': sessionId } : {},
+    })
+}
+
+async function libiGetRange(siteId, fileId, sheetName, address, select, sessionId) {
+    const suffix = select ? `?$select=${select}` : ''
+    return graphRequest(
+        'GET',
+        `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')/range(address='${address}')${suffix}`,
+        null,
+        { headers: sessionId ? { 'workbook-session-id': sessionId } : {} }
+    )
+}
+
+async function libiPatchRange(siteId, fileId, sheetName, address, body, sessionId) {
+    return graphRequest(
+        'PATCH',
+        `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')/range(address='${address}')`,
+        body,
+        { headers: sessionId ? { 'workbook-session-id': sessionId } : {} }
+    )
+}
+
+async function libiManualCopyWorksheet(siteId, fileId, sourceSheetName, newSheetName, sessionId) {
+    const headers = sessionId ? { 'workbook-session-id': sessionId } : {}
+    const addRes = await graphRequest('POST', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets/add`, { name: newSheetName }, { headers })
+    const used = await libiGetUsedRange(siteId, fileId, sourceSheetName, sessionId)
+    const address = String(used.data.address || '').split('!')[1]
+    if (!address) return addRes.data
+
+    const rowCount = used.data.rowCount || 0
+    const colCount = used.data.columnCount || 0
+    const rowStart = (used.data.rowIndex || 0) + 1
+    const colStart = (used.data.columnIndex || 0) + 1
+    const chunkRows = 20
+
+    for (let r = 0; r < rowCount; r += chunkRows) {
+        const rows = Math.min(chunkRows, rowCount - r)
+        const startRow = rowStart + r
+        const endRow = startRow + rows - 1
+        const startCol = libiColumnLetter(colStart - 1)
+        const endCol = libiColumnLetter(colStart + colCount - 2)
+        const chunkAddress = `${startCol}${startRow}:${endCol}${endRow}`
+        const chunk = await libiGetRange(siteId, fileId, sourceSheetName, chunkAddress, 'values,formulas,numberFormat', sessionId)
+        await libiPatchRange(siteId, fileId, newSheetName, chunkAddress, {
+            values: chunk.data.values,
+            formulas: chunk.data.formulas,
+            numberFormat: chunk.data.numberFormat,
+        }, sessionId)
+    }
+
+    for (let c = 0; c < colCount; c++) {
+        const colLetter = libiColumnLetter(colStart - 1 + c)
+        const colAddress = `${colLetter}:${colLetter}`
+        try {
+            const srcFormat = await graphRequest('GET', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sourceSheetName)}')/range(address='${colAddress}')/format?$select=columnWidth`, null, { headers })
+            const columnWidth = srcFormat.data?.columnWidth
+            if (typeof columnWidth === 'number') {
+                await graphRequest('PATCH', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(newSheetName)}')/range(address='${colAddress}')/format`, { columnWidth }, { headers })
+            }
+        } catch { /* best effort */ }
+    }
+
+    for (let r = 0; r < rowCount; r++) {
+        const rowNumber = rowStart + r
+        const rowAddress = `${rowNumber}:${rowNumber}`
+        try {
+            const srcFormat = await graphRequest('GET', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sourceSheetName)}')/range(address='${rowAddress}')/format?$select=rowHeight`, null, { headers })
+            const rowHeight = srcFormat.data?.rowHeight
+            if (typeof rowHeight === 'number') {
+                await graphRequest('PATCH', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(newSheetName)}')/range(address='${rowAddress}')/format`, { rowHeight }, { headers })
+            }
+        } catch { /* best effort */ }
+    }
+
+    // shortcut: manual copy preserves values/formulas/number formats and column/row sizes; cell-level fills/fonts/borders/merges may differ from template.
+    return addRes.data
+}
+
+async function libiCopyWorksheetViaOfficeScript(siteId, fileId, sourceSheetName, newSheetName) {
+    const webhookUrl = process.env.LIBI_COPY_WORKSHEET_WEBHOOK_URL
+    if (!webhookUrl) return null
+
+    const res = await axios.post(webhookUrl, {
+        siteId,
+        fileId,
+        sourceSheetName,
+        newSheetName,
+    }, {
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 120000,
+        validateStatus: () => true,
+    })
+
+    if (res.status < 200 || res.status >= 300) {
+        const detail = typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
+        throw new Error(`LIBI Office Script copy failed (${res.status}): ${detail}`)
+    }
+    return res.data
+}
+
+async function libiCopyWorksheet(siteId, fileId, sourceSheetName, newSheetName, sessionId) {
+    const headers = sessionId ? { 'workbook-session-id': sessionId } : {}
+    const source = encodeURIComponent(sourceSheetName)
+    const body = { name: newSheetName }
+    const paths = [
+        `https://graph.microsoft.com/v1.0/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${source}')/copy`,
+        `https://graph.microsoft.com/beta/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${source}')/copy`,
+    ]
+
+    let lastErr
+    for (const path of paths) {
+        try {
+            const res = await graphRequest('POST', path, body, { headers })
+            return res.data
+        } catch (err) {
+            lastErr = err
+            const status = err?.response?.status
+            const message = err?.response?.data?.error?.message || ''
+            if (status === 400 || status === 404 || /segment 'copy'/i.test(message) || /not found/i.test(message)) {
+                continue
+            }
+            throw err
+        }
+    }
+
+    try {
+        const scriptResult = await libiCopyWorksheetViaOfficeScript(siteId, fileId, sourceSheetName, newSheetName)
+        if (scriptResult) return scriptResult
+    } catch (err) {
+        console.error('[LIBI] Office Script worksheet copy failed:', err?.message || err)
+        throw err
+    }
+
+    console.warn('[LIBI] worksheet copy endpoint unavailable, falling back to manual copy:', lastErr?.response?.data?.error?.message || lastErr?.message)
+    return libiManualCopyWorksheet(siteId, fileId, sourceSheetName, newSheetName, sessionId)
+}
+
+async function libiClearWorksheetInputs(siteId, fileId, sheetName, roleKey, sessionId) {
+    const role = LIBI_SHEET_ROLES[roleKey]
+    if (role?.soaAddress) {
+        await libiPatchRange(siteId, fileId, sheetName, role.soaAddress, { values: [[null]] }, sessionId)
+    }
+
+    const usedRes = await libiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const used = usedRes.data
+    const formulas = used.formulas || []
+    const values = used.values || []
+    const rowIndex = used.rowIndex || 0
+    const colIndex = used.columnIndex || 0
+    const headerRowIdx = (role?.headerRow || 7) - 1 - rowIndex
+    if (headerRowIdx < 0 || headerRowIdx >= formulas.length) return
+
+    const headerRow = formulas[headerRowIdx] || []
+    const headerValues = values[headerRowIdx] || []
+    const fieldColumns = []
+    for (let c = 0; c < Math.max(headerRow.length, headerValues.length); c++) {
+        const key = libiDetectFieldKey(headerRow[c] ?? headerValues[c])
+        if (key && !fieldColumns.includes(c)) fieldColumns.push(c)
+    }
+    if (fieldColumns.length === 0) return
+
+    // LIBI 4-row block: rows 1/3 are formatted/formula rows; rows 2/4 are user-input rows.
+    // Clear only non-formula cells in managed input columns so row 2/4 start blank on generation.
+    const addresses = []
+    for (let r = headerRowIdx + 1; r < formulas.length; r++) {
+        const rowFormulas = formulas[r] || []
+        for (const col of fieldColumns) {
+            const formula = rowFormulas[col]
+            if (typeof formula === 'string' && formula.startsWith('=')) continue
+            addresses.push(`${libiColumnLetter(colIndex + col)}${rowIndex + r + 1}`)
+        }
+    }
+
+    const unique = [...new Set(addresses)]
+    for (let i = 0; i < unique.length; i += 20) {
+        const chunk = unique.slice(i, i + 20)
+        const requests = chunk.map((address, idx) => ({
+            id: `clear-${i + idx}`,
+            method: 'PATCH',
+            url: `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')/range(address='${address}')`,
+            headers: { 'Content-Type': 'application/json' },
+            body: { values: [[null]] },
+        }))
+        await graphBatchRequest(requests, sessionId)
+    }
+}
+
+async function libiUpdatePayrollPeriods(siteId, fileId, sheetName, roleKey, year, month, sessionId) {
+    const usedRes = await libiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const used = usedRes.data
+    const values = used.values || []
+    const formulas = used.formulas || []
+    const rowIndex = used.rowIndex || 0
+    const colIndex = used.columnIndex || 0
+    const role = LIBI_SHEET_ROLES[roleKey]
+    const headerRowNumber = role?.headerRow || 7
+    const headerRowIdx = headerRowNumber - 1 - rowIndex
+    if (headerRowIdx < 0 || headerRowIdx >= values.length) return
+
+    const headerRow = formulas[headerRowIdx] || values[headerRowIdx] || []
+    const headerValues = values[headerRowIdx] || []
+    let ppCol = libiDetectPayrollPeriodColumn(headerRow, headerValues)
+    const nameCol = libiDetectNameColumn(headerRow, headerValues) ?? 2
+    if (ppCol === null) {
+        const fallback = values[headerRowIdx + 1] || []
+        const c4 = String(fallback[4] ?? '').trim()
+        const c3 = String(fallback[3] ?? '').trim()
+        if (c4 && !/^\d+(\.\d+)?$/.test(c4)) ppCol = 4
+        else if (c3 && !/^\d+(\.\d+)?$/.test(c3)) ppCol = 3
+        else ppCol = 4
+    }
+
+    const periods = libiPayrollPeriods(year, month)
+    const updates = []
+    const seen = new Set()
+    let slot = 0 // assign 26-10,11-25,26-10,11-25... in document order for 4-row employee blocks
+    let lastPayrollRow = -10
+
+    for (let r = headerRowIdx + 1; r < values.length; r++) {
+        const row = values[r] || []
+        const fRow = formulas[r] || []
+        const name = String(row[nameCol] ?? row[2] ?? row[1] ?? '').trim()
+        const isNamedPayrollRow = !!name && !/^name$/i.test(name) && !/^total/i.test(name)
+
+        const raw = row[ppCol]
+        const ppText = String(raw ?? '').replace(/\s+/g, ' ').trim()
+        const classified = libiClassifyPayrollPeriod(ppText)
+        const looksLikePayrollRow = classified !== null || /\b\d{1,2}\s*-\s*\d{1,2}\b/.test(ppText)
+        if (!looksLikePayrollRow) continue
+        // Period 2 formatted row may be nameless; accept only the immediate second block row.
+        if (!isNamedPayrollRow && r !== lastPayrollRow + 2) continue
+        if (typeof fRow[ppCol] === 'string' && fRow[ppCol].startsWith('=')) continue
+
+        const address = `${libiColumnLetter(colIndex + ppCol)}${rowIndex + r + 1}`
+        if (seen.has(address)) continue
+        seen.add(address)
+
+        const desired = slot % 2 === 0 ? periods.first : periods.second
+        slot += 1
+        lastPayrollRow = r
+        if (ppText === desired) continue
+        updates.push({ address, value: desired })
+    }
+
+    for (let i = 0; i < updates.length; i += 20) {
+        const chunk = updates.slice(i, i + 20)
+        const requests = chunk.map((u, idx) => ({
+            id: `pp-${i + idx}`,
+            method: 'PATCH',
+            url: `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')/range(address='${u.address}')`,
+            headers: { 'Content-Type': 'application/json' },
+            body: { values: [[u.value]] },
+        }))
+        await graphBatchRequest(requests, sessionId)
+    }
+}
+
+async function libiMoveWorksheetToEnd(siteId, fileId, sheetName, sessionId) {
+    const headers = sessionId ? { 'workbook-session-id': sessionId } : {}
+    const worksheets = await libiListWorksheets(siteId, fileId, sessionId)
+    const idx = worksheets.findIndex(w => w.name.toLowerCase() === String(sheetName).toLowerCase())
+    if (idx === -1) return
+    const endPosition = Math.max(worksheets.length - 1, 0)
+    if (idx === endPosition) return
+    await graphRequest(
+        'PATCH',
+        `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')`,
+        { position: endPosition },
+        { headers, validateStatus: s => s >= 200 && s < 300 || s === 404 }
+    )
+}
+
+async function libiDeleteWorksheet(siteId, fileId, sheetName, sessionId) {
+    return graphRequest('DELETE', `/sites/${siteId}/drive/items/${fileId}/workbook/worksheets('${encodeURIComponent(sheetName)}')`, null, {
+        headers: sessionId ? { 'workbook-session-id': sessionId } : {},
+        validateStatus: s => s >= 200 && s < 300 || s === 404,
+    })
+}
+
+function libiDetectFieldKey(header) {
+    const h = libiNormalizeHeader(header)
+    for (const field of LIBI_INPUT_FIELDS) {
+        if (field.headerIncludes.some(token => h.includes(token))) return field.key
+    }
+    return null
+}
+
+function libiDetectPayrollPeriodColumn(headerRow, headerValues) {
+    for (let c = 0; c < Math.max(headerRow?.length || 0, headerValues?.length || 0); c++) {
+        const h = libiNormalizeHeader(headerRow?.[c] ?? headerValues?.[c])
+        if (h.includes('payroll period') || (h.includes('payroll') && h.includes('period'))) return c
+    }
+    return null
+}
+
+function libiDetectNameColumn(headerRow, headerValues) {
+    for (let c = 0; c < Math.max(headerRow?.length || 0, headerValues?.length || 0); c++) {
+        const h = libiNormalizeHeader(headerRow?.[c] ?? headerValues?.[c])
+        if (h === 'name' || h === 'employee name' || h === 'employee' || h.includes('employee name')) return c
+    }
+    return null
+}
+
+function libiDetectPositionColumn(headerRow, headerValues) {
+    for (let c = 0; c < Math.max(headerRow?.length || 0, headerValues?.length || 0); c++) {
+        const h = libiNormalizeHeader(headerRow?.[c] ?? headerValues?.[c])
+        if (h === 'position' || h === 'designation' || h === 'job title' || h.includes('position')) return c
+    }
+    return null
+}
+
+function libiClassifyPayrollPeriod(value) {
+    const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+    if (!text) return null
+    if (/\b26\b/.test(text) && /\b10\b/.test(text)) return 'first'
+    if (/\b11\b/.test(text) && /\b25\b/.test(text)) return 'second'
+    return null
+}
+
+async function libiInspectWorksheet(siteId, fileId, sheetName, sessionId) {
+    const usedRes = await libiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const used = usedRes.data
+    const address = String(used.address || '').split('!')[1]
+    const formulas = used.formulas || []
+    const values = used.values || []
+    const numberFormats = used.numberFormat || []
+    const rowIndex = used.rowIndex || 0
+    const colIndex = used.columnIndex || 0
+
+    const roleKey = libiRoleForSheetName(sheetName)
+    const role = roleKey ? LIBI_SHEET_ROLES[roleKey] : null
+    const headerRowNumber = role?.headerRow || 7
+    const headerRowIdx = headerRowNumber - 1 - rowIndex
+    const headerRow = formulas[headerRowIdx] || values[headerRowIdx] || []
+    const headerValues = values[headerRowIdx] || []
+
+    const fieldColumns = {}
+    for (let c = 0; c < Math.max(headerRow.length, headerValues.length); c++) {
+        const key = libiDetectFieldKey(headerRow[c] ?? headerValues[c])
+        if (key && fieldColumns[key] === undefined) fieldColumns[key] = c
+    }
+    const payrollPeriodCol = libiDetectPayrollPeriodColumn(headerRow, headerValues)
+    const nameCol = libiDetectNameColumn(headerRow, headerValues) ?? 2
+    const positionCol = libiDetectPositionColumn(headerRow, headerValues) ?? (nameCol === 2 ? 3 : 1)
+
+    const rows = []
+    let lastPairRow = -10
+    let lastPairName = ''
+    let lastPairPosition = ''
+    for (let r = 0; r < formulas.length; r++) {
+        const excelRow = rowIndex + r + 1
+        const rowValues = values[r] || []
+        const rowFormulas = formulas[r] || []
+        const rawName = String(rowValues[nameCol] ?? rowValues[2] ?? rowValues[1] ?? '').trim()
+        const rawPosition = String(rowValues[positionCol] ?? rowValues[3] ?? rowValues[2] ?? '').trim()
+
+        const inputs = {}
+        let hasInput = false
+        // LIBI 4-row block: row 1/3 formatted (formulas), row 2/4 user input (non-formula).
+        for (const field of LIBI_INPUT_FIELDS) {
+            const col = fieldColumns[field.key]
+            if (col === undefined) continue
+            const below = r + 1
+            if (below >= formulas.length) continue
+            const amountFormula = rowFormulas[col]
+            const inputFormula = formulas[below]?.[col]
+            const isAmountFormula = typeof amountFormula === 'string' && amountFormula.startsWith('=')
+            const isInputCell = !((typeof inputFormula === 'string') && inputFormula.startsWith('='))
+            if (!isAmountFormula || !isInputCell) continue
+            const inputAddress = `${libiColumnLetter(colIndex + col)}${rowIndex + below + 1}`
+            const raw = values[below]?.[col]
+            const nf = numberFormats[below]?.[col]
+            const amountFormulaText = typeof amountFormula === 'string' ? amountFormula : ''
+            const isDayFraction = /\*\s*24\b|\*\s*\(\s*[^)]*\*?\s*24/.test(amountFormulaText)
+            const semantic = isDayFraction ? 'dayFraction' : 'minutes'
+            const displayRule = libiDisplayRule(roleKey, field.key)
+            inputs[field.key] = {
+                address: inputAddress,
+                value: libiStorageToDisplay(raw, semantic, roleKey, field.key),
+                rawValue: raw,
+                numberFormat: nf,
+                amountRow: excelRow,
+                amountAddress: `${libiColumnLetter(colIndex + col)}${excelRow}`,
+                semantic,
+                displayKind: displayRule.kind,
+            }
+            hasInput = true
+        }
+        if (!hasInput) continue
+
+        let name = rawName
+        let position = rawPosition
+        if (!name || /^name$/i.test(name) || /^total/i.test(name)) {
+            // Period 2 formatted row may be nameless; inherit only the immediate second block row.
+            if (r === lastPairRow + 2 && lastPairName) {
+                name = lastPairName
+                if (!position) position = lastPairPosition
+            } else {
+                continue
+            }
+        }
+
+        const payrollPeriodValue = payrollPeriodCol !== null
+            ? rowValues[payrollPeriodCol]
+            : (rowValues[4] ?? rowValues[3])
+        rows.push({
+            row: excelRow,
+            name,
+            position,
+            payrollPeriod: String(payrollPeriodValue ?? '').trim(),
+            inputs,
+        })
+        lastPairRow = r
+        lastPairName = name
+        lastPairPosition = position
+    }
+
+    let soa = null
+    let billingPeriod = null
+    if (role) {
+        const meta = await libiGetRange(siteId, fileId, sheetName, `${role.billingPeriodAddress}:${role.soaAddress}`, 'values,formulas,numberFormat', sessionId)
+        const flat = (meta.data.values || []).flat()
+        billingPeriod = String(meta.data.values?.[0]?.[0] ?? '').trim()
+        soa = String(meta.data.values?.[meta.data.values.length - 1]?.[meta.data.values[0].length - 1] ?? '').trim()
+        // Fallback direct read
+        const bp = await libiGetRange(siteId, fileId, sheetName, role.billingPeriodAddress, 'values', sessionId)
+        const sn = await libiGetRange(siteId, fileId, sheetName, role.soaAddress, 'values', sessionId)
+        billingPeriod = String(bp.data.values?.[0]?.[0] ?? billingPeriod).trim()
+        soa = String(sn.data.values?.[0]?.[0] ?? soa).trim()
+    }
+
+    return {
+        name: sheetName,
+        role: roleKey,
+        address,
+        headerRow: headerRowNumber,
+        billingPeriod,
+        soa,
+        rows,
+        fieldColumns: Object.fromEntries(Object.entries(fieldColumns).map(([k, v]) => [k, libiColumnLetter(colIndex + v)])),
+    }
+}
+
+async function libiResolveYearWorkbook(siteId, year, month) {
+    const templatesFolder = 'Templates/libi'
+    const draftsFolder = 'BillingLetterDrafts/libi'
+    await libiGetOrCreateFolder(siteId, templatesFolder)
+    await libiGetOrCreateFolder(siteId, draftsFolder)
+
+    const templateName = LIBI_TEMPLATES.billing(year)
+    let template = await libiFindItemByName(siteId, templatesFolder, templateName)
+
+    if (!template && month === 1) {
+        const prevYear = year - 1
+        const prevName = LIBI_TEMPLATES.billing(prevYear)
+        const prev = await libiFindItemByName(siteId, templatesFolder, prevName)
+        if (!prev) throw new Error(`Previous year LIBI template ${prevName} not found`)
+
+        const drafts = await libiGetOrCreateFolder(siteId, draftsFolder)
+        const archiveName = LIBI_DRAFTS.previousYearArchive(prevYear)
+        const existingArchive = await libiFindItemByName(siteId, draftsFolder, archiveName)
+        if (!existingArchive) {
+            await libiCopyWorkbookFile(siteId, prev.id, drafts.id, archiveName)
+        }
+
+        const templates = await libiGetOrCreateFolder(siteId, templatesFolder)
+        template = await libiCopyWorkbookFile(siteId, prev.id, templates.id, templateName)
+
+        const session = await graphRequest('POST', `/sites/${siteId}/drive/items/${template.id}/workbook/createSession`, { persistChanges: true })
+        const sessionId = session.data.id
+        try {
+            const worksheets = await libiListWorksheets(siteId, template.id, sessionId)
+            const visible = worksheets.filter(w => w.visibility === 'Visible')
+            const rightmost = visible.slice(-2)
+            if (rightmost.length < 2) throw new Error('LIBI template must contain at least two worksheets')
+            const copies = []
+            for (const ws of rightmost) {
+                const role = libiRoleForSheetName(ws.name)
+                if (!role) throw new Error(`Cannot determine LIBI role for worksheet ${ws.name}`)
+                const name = libiSheetName('Jan', role)
+                await libiCopyWorksheet(siteId, template.id, ws.name, name, sessionId)
+                await libiClearWorksheetInputs(siteId, template.id, name, role, sessionId)
+                await libiMoveWorksheetToEnd(siteId, template.id, name, sessionId)
+                await libiPatchRange(siteId, template.id, name, LIBI_SHEET_ROLES[role].billingPeriodAddress, { values: [[libiPeriodForMonth(year, 1).billingPeriodText]] }, sessionId)
+                await libiPatchRange(siteId, template.id, name, LIBI_SHEET_ROLES[role].soaAddress, { values: [[libiSoaNo(year, 1, role)]] }, sessionId)
+                await libiUpdatePayrollPeriods(siteId, template.id, name, role, year, 1, sessionId)
+                copies.push(name)
+            }
+            for (const ws of visible) {
+                await libiDeleteWorksheet(siteId, template.id, ws.name, sessionId)
+            }
+            await graphRequest('POST', `/sites/${siteId}/drive/items/${template.id}/workbook/application/calculate`, { calculationType: 'Full' }, { headers: { 'workbook-session-id': sessionId } })
+        } finally {
+            await graphRequest('POST', `/sites/${siteId}/drive/items/${template.id}/workbook/closeSession`, null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+    }
+
+    if (!template) throw new Error(`LIBI template ${templateName} not found in Templates/libi`)
+    return template
+}
+
+async function libiEnsureMonthWorksheets(siteId, fileId, year, month) {
+    const period = libiPeriodForMonth(year, month)
+    const session = await graphRequest('POST', `/sites/${siteId}/drive/items/${fileId}/workbook/createSession`, { persistChanges: true })
+    const sessionId = session.data.id
+    try {
+        const worksheets = await libiListWorksheets(siteId, fileId, sessionId)
+        const visible = worksheets.filter(w => w.visibility === 'Visible')
+        const rightmost = visible.slice(-2)
+        if (rightmost.length < 2) throw new Error('LIBI workbook must contain at least two worksheets')
+
+        const created = {}
+        for (const ws of rightmost) {
+            const role = libiRoleForSheetName(ws.name)
+            if (!role) throw new Error(`Cannot determine LIBI role for worksheet ${ws.name}`)
+            const targetName = libiSheetName(period.shortMonth, role)
+            const exists = visible.find(v => v.name.toLowerCase() === targetName.toLowerCase())
+            if (!exists) {
+                await libiCopyWorksheet(siteId, fileId, ws.name, targetName, sessionId)
+                await libiClearWorksheetInputs(siteId, fileId, targetName, role, sessionId)
+                await libiMoveWorksheetToEnd(siteId, fileId, targetName, sessionId)
+            }
+            created[role] = targetName
+        }
+
+        for (const roleKey of Object.keys(LIBI_SHEET_ROLES)) {
+            const sheetName = created[roleKey]
+            const role = LIBI_SHEET_ROLES[roleKey]
+            await libiPatchRange(siteId, fileId, sheetName, role.billingPeriodAddress, { values: [[period.billingPeriodText]] }, sessionId)
+            await libiPatchRange(siteId, fileId, sheetName, role.soaAddress, { values: [[libiSoaNo(year, month, roleKey)]] }, sessionId)
+            await libiUpdatePayrollPeriods(siteId, fileId, sheetName, roleKey, year, month, sessionId)
+        }
+
+        await graphRequest('POST', `/sites/${siteId}/drive/items/${fileId}/workbook/application/calculate`, { calculationType: 'Full' }, { headers: { 'workbook-session-id': sessionId } })
+        return { period, sheets: created }
+    } finally {
+        await graphRequest('POST', `/sites/${siteId}/drive/items/${fileId}/workbook/closeSession`, null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+    }
+}
+
+
+
+
+// ==========================================
+// LIBI BILLING ROUTE HANDLERS
+// ==========================================
+
+export async function createLibiBilling(req, res) {
+    try {
+        const { year, month } = req.body
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const y = Number(year)
+        const m = Number(month)
+        if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) {
+            return res.status(400).json({ message: 'Invalid year or month' })
+        }
+
+        const workbook = await libiResolveYearWorkbook(SITE_ID, y, m)
+        const result = await libiEnsureMonthWorksheets(SITE_ID, workbook.id, y, m)
+
+        res.json({
+            documentId: workbook.id,
+            editUrl: workbook.webUrl,
+            fileName: workbook.name,
+            period: result.period,
+            sheets: result.sheets,
+        })
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to create LIBI billing' })
+    }
+}
+
+export async function getLibiTables(req, res) {
+    try {
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const { fileId } = req.params
+        const year = Number(req.query.year)
+        const month = Number(req.query.month)
+        if (!Number.isInteger(year) || !Number.isInteger(month)) {
+            return res.status(400).json({ message: 'year and month query parameters are required' })
+        }
+
+        const period = libiPeriodForMonth(year, month)
+        const session = await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/createSession`, { persistChanges: false })
+        const sessionId = session.data.id
+        try {
+            const worksheets = await libiListWorksheets(SITE_ID, fileId, sessionId)
+            const visible = worksheets.filter(w => w.visibility === 'Visible')
+            const result = {}
+            for (const roleKey of Object.keys(LIBI_SHEET_ROLES)) {
+                const expectedName = libiSheetName(period.shortMonth, roleKey)
+                const sheet = visible.find(w => w.name.toLowerCase() === expectedName.toLowerCase())
+                    || visible.slice().reverse().find(w => libiRoleForSheetName(w.name) === roleKey)
+                if (!sheet) continue
+                result[roleKey] = await libiInspectWorksheet(SITE_ID, fileId, sheet.name, sessionId)
+            }
+            res.json({ fileId, period, sheets: result })
+        } finally {
+            await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/closeSession`, null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to read LIBI billing tables' })
+    }
+}
+
+export async function saveLibiTables(req, res) {
+    try {
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const { fileId } = req.params
+        const { year, month, sheets } = req.body
+        const y = Number(year)
+        const m = Number(month)
+        if (!Number.isInteger(y) || !Number.isInteger(m) || !sheets || typeof sheets !== 'object') {
+            return res.status(400).json({ message: 'Invalid LIBI save payload' })
+        }
+
+        const context = await libiEnsureMonthWorksheets(SITE_ID, fileId, y, m)
+        const session = await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/createSession`, { persistChanges: true })
+        const sessionId = session.data.id
+        try {
+            for (const roleKey of Object.keys(LIBI_SHEET_ROLES)) {
+                const sheetPayload = sheets[roleKey]
+                if (!sheetPayload) continue
+                const sheetName = context.sheets[roleKey] || libiSheetName(context.period.shortMonth, roleKey)
+                const role = LIBI_SHEET_ROLES[roleKey]
+
+                if (sheetPayload.soa !== undefined) {
+                    await libiPatchRange(SITE_ID, fileId, sheetName, role.soaAddress, { values: [[String(sheetPayload.soa)]] }, sessionId)
+                }
+                if (sheetPayload.billingPeriod !== undefined) {
+                    await libiPatchRange(SITE_ID, fileId, sheetName, role.billingPeriodAddress, { values: [[String(sheetPayload.billingPeriod)]] }, sessionId)
+                }
+
+                const rows = Array.isArray(sheetPayload.rows) ? sheetPayload.rows : []
+                for (const row of rows) {
+                    const inputs = row.inputs || {}
+                    for (const field of LIBI_INPUT_FIELDS) {
+                        const cell = inputs[field.key]
+                        if (!cell?.address) continue
+                        const rawValue = cell.value
+                        let value = null
+                        const rule = libiDisplayRule(roleKey, field.key)
+                        if (rawValue !== null && rawValue !== undefined && String(rawValue).trim() !== '') {
+                            value = libiDisplayToStorage(rawValue, roleKey, field.key)
+                        }
+                        await libiPatchRange(SITE_ID, fileId, sheetName, cell.address, {
+                            values: [[value]],
+                            numberFormat: [[rule.numberFormat]],
+                        }, sessionId)
+                    }
+                }
+            }
+
+            await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/application/calculate`, { calculationType: 'Full' }, { headers: { 'workbook-session-id': sessionId } })
+            res.json({ message: 'LIBI billing saved successfully', period: context.period, sheets: context.sheets })
+        } finally {
+            await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/closeSession`, null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to save LIBI billing' })
     }
 }
 

@@ -405,3 +405,6 @@
     at async FindCursor.cursorInit (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\node_modules\mongodb\lib\cursor\abstract_cursor.js:619:27)
     at async FindCursor.fetchBatch (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\node_modules\mongodb\lib\cursor\abstract_cursor.js:653:13)
     at async FindCursor.next (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\node_modules\mongodb\lib\cursor\abstract_cursor.js:325:17)
+2026-12-01 09:31:05 [error]: DB connection error: connect ECONNREFUSED ::1:27017, connect ECONNREFUSED 127.0.0.1:27017 - MongooseServerSelectionError: connect ECONNREFUSED ::1:27017, connect ECONNREFUSED 127.0.0.1:27017
+    at _handleConnectionErrors (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\lib\connection.js:1180:11)
+    at NativeConnection.openUri (C:\Users\lbrdc\OneDrive\Desktop\billing-system\backend\node_modules\mongoose\lib\connection.js:1111:11)

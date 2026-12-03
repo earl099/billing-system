@@ -70,3 +70,7 @@ Thumbs.db
 docs/audit-findings.md
 
 backend/node_modules
+
+# Logs
+/backend/logs
+/backend/*.txt
