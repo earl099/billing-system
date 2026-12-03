@@ -1,0 +1,14 @@
+.libi-billing-container { padding: 24px; display: grid; gap: 16px; }
+.libi-header { display: flex; justify-content: space-between; gap: 16px; align-items: start; }
+.eyebrow { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; opacity: .7; }
+.libi-panel { max-width: 100%; }
+.setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; align-items: end; }
+.loading-state { display: grid; justify-items: center; gap: 12px; padding: 48px 16px; }
+.sheet-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 16px 0; }
+.table-wrap { overflow: auto; border: 1px solid rgba(0,0,0,.08); border-radius: 8px; }
+.libi-table { width: 100%; border-collapse: collapse; min-width: 980px; }
+.libi-table th, .libi-table td { padding: 8px 10px; border-bottom: 1px solid rgba(0,0,0,.08); text-align: left; vertical-align: middle; }
+.libi-table th { position: sticky; top: 0; background: #fff; z-index: 1; }
+.time-input { width: 110px; padding: 6px 8px; border: 1px solid rgba(0,0,0,.2); border-radius: 4px; font: inherit; }
+.actions { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.empty-state { padding: 16px 0; opacity: .75; }

@@ -16,5 +16,7 @@ export const BILLING_ROUTES: Route[] = [
   { path: 'soa/depdev', loadChildren: () => import('@billing/depdev/depdev.routes').then(mod => mod.DEPDEV_ROUTES) },
   { path: 'btr', loadChildren: () => import('@billing/btr/btr.routes').then(mod => mod.BTR_ROUTES) },
   { path: 'depdev', loadChildren: () => import('@billing/depdev/depdev.routes').then(mod => mod.DEPDEV_ROUTES) },
+  { path: 'libi', loadChildren: () => import('@billing/libi/libi.routes').then(mod => mod.LIBI_ROUTES) },
+  { path: 'soa/libi', loadChildren: () => import('@billing/libi/libi.routes').then(mod => mod.LIBI_ROUTES) },
   { path: ':code', loadChildren: () => import('@billing/operations/operations.routes').then(mod => mod.BILLING_OPERATIONS_ROUTES) },
 ]

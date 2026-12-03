@@ -142,6 +142,12 @@ export class Dashboard implements OnInit {
       ];
     }
 
+    if (client.code === 'LIBI') {
+      return [
+        { label: 'Create LIBI Billing', route: '/billing/libi/billing', icon: 'receipt_long' },
+      ];
+    }
+
     return [
       { label: 'Create Billing Letter', route: `/billing/letter/editor/${code}`, icon: 'description' },
       { label: 'Generate Billing', route: `/billing/${code}/generate`, icon: 'picture_as_pdf' },
