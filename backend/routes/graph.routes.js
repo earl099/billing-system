@@ -61,6 +61,7 @@ import {
     createLibiBilling,
     getLibiTables,
     saveLibiTables,
+    createLibiBillingLetter,
 } from "#utils/graphClient.js";
 import { Router } from "express";
 
@@ -168,6 +169,8 @@ graphRouter.post('/editor/create/:code/libi', clientAccessMiddleware, createLibi
 graphRouter.get('/editor/libi/:fileId/tables', sharepointFileAccessMiddleware, getLibiTables)
 /** PATCH /editor/libi/:fileId/save - Save LIBI per-row UT/OT/ND/SOA values */
 graphRouter.patch('/editor/libi/:fileId/save', sharepointFileAccessMiddleware, saveLibiTables)
+/** POST /editor/libi/:fileId/letter - Generate LIBI billing letter from saved worksheet data */
+graphRouter.post('/editor/libi/:fileId/letter', sharepointFileAccessMiddleware, createLibiBillingLetter)
 
 // DOF BILLING
 

@@ -36,6 +36,8 @@ import {
     LIBI_SHEET_ROLES,
     LIBI_INPUT_FIELDS,
     LIBI_TIME_FORMAT,
+    LIBI_LETTER_TEMPLATE,
+    LIBI_AMOUNT_COLUMNS,
 } from '#config/libi.config.js'
 
 /** Upper bound for any single throttle/backoff wait */
@@ -4494,6 +4496,99 @@ async function libiInspectWorksheet(siteId, fileId, sheetName, sessionId) {
     }
 }
 
+function libiColumnIndex(letter) {
+    const text = String(letter || '').trim().toUpperCase()
+    let result = 0
+    for (let i = 0; i < text.length; i++) {
+        result = result * 26 + (text.charCodeAt(i) - 64)
+    }
+    return result - 1
+}
+
+async function libiGetAmountTotal(siteId, fileId, sheetName, sessionId, amountColumnLetter) {
+    const usedRes = await libiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const values = usedRes.data?.values || []
+    const colIndex = Number(usedRes.data?.columnIndex || 0)
+    const amountCol = libiColumnIndex(amountColumnLetter) - colIndex
+
+    const numericCandidates = []
+    let totalRowAmount = null
+    for (let r = 0; r < values.length; r++) {
+        const row = values[r] || []
+        const rowHasTotal = row.some(cell => /total/i.test(String(cell ?? '')))
+        const amountValue = amountCol >= 0 && amountCol < row.length ? row[amountCol] : null
+        if (typeof amountValue === 'number' && Number.isFinite(amountValue)) {
+            numericCandidates.push(amountValue)
+            if (rowHasTotal) totalRowAmount = amountValue
+        } else if (amountCol < 0) {
+            // Fallback for sheets whose used range starts after the configured amount column.
+            const numericCells = row.filter(cell => typeof cell === 'number' && Number.isFinite(cell))
+            if (numericCells.length && rowHasTotal) {
+                totalRowAmount = numericCells[numericCells.length - 1]
+            }
+        }
+    }
+
+    if (totalRowAmount !== null) return totalRowAmount
+    if (numericCandidates.length) return numericCandidates[numericCandidates.length - 1]
+    throw new Error(`Amount total not found in ${sheetName}`)
+}
+
+function libiNumberToWords(amount) {
+    const value = Number(amount)
+    if (!Number.isFinite(value)) throw new Error('Invalid amount for words conversion')
+
+    const negative = value < 0
+    const absolute = Math.abs(value)
+    const pesos = Math.floor(absolute + 1e-9)
+    const centavos = Math.round((absolute - pesos) * 100)
+
+    const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine']
+    const teens = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen']
+    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety']
+    const scales = ['', 'Thousand', 'Million', 'Billion', 'Trillion']
+
+    const convertHundreds = (n) => {
+        const parts = []
+        const hundreds = Math.floor(n / 100)
+        const remainder = n % 100
+        if (hundreds) parts.push(`${ones[hundreds]} Hundred`)
+        if (remainder >= 20) {
+            const ten = Math.floor(remainder / 10)
+            const one = remainder % 10
+            parts.push(tens[ten] + (one ? `-${ones[one]}` : ''))
+        } else if (remainder >= 10) {
+            parts.push(teens[remainder - 10])
+        } else if (remainder > 0) {
+            parts.push(ones[remainder])
+        }
+        return parts.join(' ')
+    }
+
+    const convertInteger = (n) => {
+        if (n === 0) return 'Zero'
+        const groups = []
+        let remaining = n
+        while (remaining > 0) {
+            groups.push(remaining % 1000)
+            remaining = Math.floor(remaining / 1000)
+        }
+        const words = []
+        for (let i = groups.length - 1; i >= 0; i--) {
+            if (groups[i] === 0) continue
+            const groupWords = convertHundreds(groups[i])
+            if (i > 0) words.push(`${groupWords} ${scales[i]}`.trim())
+            else words.push(groupWords)
+        }
+        return words.join(' ').trim()
+    }
+
+    const pesoWords = convertInteger(pesos)
+    const centavoText = String(centavos).padStart(2, '0')
+    const result = `${pesoWords} Pesos and ${centavoText}/100`
+    return negative ? `Negative ${result}` : result
+}
+
 async function libiResolveYearWorkbook(siteId, year, month) {
     const templatesFolder = 'Templates/libi'
     const draftsFolder = 'BillingLetterDrafts/libi'
@@ -4714,6 +4809,124 @@ export async function saveLibiTables(req, res) {
     } catch (err) {
         console.error(err?.response?.data || err)
         res.status(500).json({ message: err?.message || 'Failed to save LIBI billing' })
+    }
+}
+
+export async function createLibiBillingLetter(req, res) {
+    try {
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const { fileId } = req.params
+        const year = Number(req.body?.year)
+        const month = Number(req.body?.month)
+        if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+            return res.status(400).json({ message: 'Invalid year or month' })
+        }
+
+        const period = libiPeriodForMonth(year, month)
+        const session = await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/createSession`, { persistChanges: false })
+        const sessionId = session.data.id
+
+        const sheetData = {}
+        const amountData = {}
+        try {
+            const worksheets = await libiListWorksheets(SITE_ID, fileId, sessionId)
+            const visible = worksheets.filter(w => w.visibility === 'Visible')
+
+            for (const roleKey of Object.keys(LIBI_SHEET_ROLES)) {
+                const expectedName = libiSheetName(period.shortMonth, roleKey)
+                const sheet = visible.find(w => w.name.toLowerCase() === expectedName.toLowerCase())
+                    || visible.slice().reverse().find(w => libiRoleForSheetName(w.name) === roleKey)
+                if (!sheet) throw new Error(`LIBI ${roleKey} worksheet not found`)
+
+                const inspected = await libiInspectWorksheet(SITE_ID, fileId, sheet.name, sessionId)
+                const amount = await libiGetAmountTotal(SITE_ID, fileId, sheet.name, sessionId, LIBI_AMOUNT_COLUMNS[roleKey])
+
+                sheetData[roleKey] = inspected
+                amountData[roleKey] = amount
+            }
+        } finally {
+            await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${fileId}/workbook/closeSession`, null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+
+        const prevDate = new Date(Date.UTC(year, month - 2, 1))
+        const prevMonthName = prevDate.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+        const prevYear = prevDate.getUTCFullYear()
+
+        const officeSheet = sheetData.office
+        const driverSheet = sheetData.driver
+
+        const data = {
+            officeSoaNo: officeSheet?.soa || libiSoaNo(year, month, 'office'),
+            officeStartBillingPeriod: `26 ${prevMonthName} ${prevYear}`,
+            officeEndBillingPeriod: `25 ${period.monthName} ${year}`,
+            officeAmount: Number(amountData.office).toFixed(2),
+            officeAmountInWords: libiNumberToWords(amountData.office),
+            driverSoaNo: driverSheet?.soa || libiSoaNo(year, month, 'driver'),
+            driverStartBillingPeriod: `26 ${prevMonthName} ${prevYear}`,
+            driverEndBillingPeriod: `25 ${period.monthName} ${year}`,
+            driverAmount: Number(amountData.driver).toFixed(2),
+            driverAmountInWords: libiNumberToWords(amountData.driver),
+        }
+
+        const today = new Date()
+        const monthNameLong = today.toLocaleString('en-US', { month: 'long' })
+        data.dateCreated = `${today.getDate()}-${monthNameLong}-${today.getFullYear()}`
+
+        const templatesFolder = 'Templates/libi'
+        const draftsFolder = 'BillingLetterDrafts/libi'
+        await libiGetOrCreateFolder(SITE_ID, templatesFolder)
+        const drafts = await libiGetOrCreateFolder(SITE_ID, draftsFolder)
+
+        const children = await graphRequest('GET', `/sites/${SITE_ID}/drive/root:/${templatesFolder}:/children`)
+        const template = (children.data.value || []).find(item =>
+            String(item.name || '').toLowerCase() === String(LIBI_LETTER_TEMPLATE).toLowerCase()
+        )
+        if (!template) throw new Error(`LIBI billing letter template ${LIBI_LETTER_TEMPLATE} not found in ${templatesFolder}`)
+
+        const fileName = `LIBI-BILLING-LETTER-${period.monthName}-${year}.docx`
+
+        const draftChildren = await graphRequest('GET', `/sites/${SITE_ID}/drive/root:/${draftsFolder}:/children`)
+        const existing = (draftChildren.data.value || []).find(item =>
+            String(item.name || '').toLowerCase() === fileName.toLowerCase()
+        )
+        if (existing) {
+            await graphRequest('DELETE', `/sites/${SITE_ID}/drive/items/${existing.id}`)
+        }
+
+        await graphRequest('POST', `/sites/${SITE_ID}/drive/items/${template.id}/copy`, {
+            name: fileName,
+            parentReference: { id: drafts.id },
+        }, { validateStatus: s => s === 202 })
+
+        let doc = null
+        for (let i = 0; i < 15; i++) {
+            await new Promise(r => setTimeout(r, 1500))
+            const refreshed = await graphRequest('GET', `/sites/${SITE_ID}/drive/root:/${draftsFolder}:/children`)
+            doc = (refreshed.data.value || []).find(item => item.name === fileName)
+            if (doc) break
+        }
+        if (!doc) throw new Error('Copied LIBI billing letter not found')
+
+        const fileRes = await graphRequest('GET', `/sites/${SITE_ID}/drive/items/${doc.id}/content`, null, { responseType: 'arraybuffer' })
+        const zip = new PizZip(fileRes.data)
+        const docx = new Docxtemplater(zip, { paragraphLoop: true, linebreaks: true })
+        docx.render(data)
+        const buffer = docx.getZip().generate({ type: 'nodebuffer' })
+
+        await graphRequest('PUT', `/sites/${SITE_ID}/drive/items/${doc.id}/content`, buffer, {
+            headers: {
+                'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            },
+        })
+
+        res.json({
+            documentId: doc.id,
+            editUrl: doc.webUrl,
+            fileName,
+        })
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to create LIBI billing letter' })
     }
 }
 
