@@ -43,4 +43,8 @@ export const LIBI_INPUT_FIELDS = [
   { key: 'rotNd', label: 'ROT ND', headerIncludes: ['rot nd @12.5%', 'rot nd'] },
 ]
 
-export const LIBI_TIME_FORMAT = '[h]:mm:ss'
+export const LIBI_LETTER_TEMPLATE = 'LIBI-BILLING-LETTER-TEMPLATE.docx'
+export const LIBI_AMOUNT_COLUMNS = {
+  office: 'AD',
+  driver: 'Z',
+}

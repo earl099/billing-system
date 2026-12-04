@@ -112,6 +112,7 @@
 
           <div class="actions">
             <button mat-raised-button color="primary" (click)="save()">Save</button>
+            <button mat-button type="button" (click)="generateBillingLetter()" [disabled]="generatingLetter()">Generate Billing Letter</button>
             <button mat-button type="button" (click)="openInSharePoint()" [disabled]="!editUrl()">Open in SharePoint</button>
           </div>
         </mat-card-content>
@@ -133,7 +134,8 @@
         <mat-card-content>
           <p>{{ fileName() }} has been updated.</p>
           <div class="actions">
-            <button mat-raised-button color="primary" (click)="openInSharePoint()">Open in SharePoint</button>
+            <button mat-raised-button color="primary" (click)="generateBillingLetter()" [disabled]="generatingLetter()">Generate Billing Letter</button>
+            <button mat-button (click)="openInSharePoint()">Open in SharePoint</button>
             <button mat-button (click)="step.set('editing')">Back to Editing</button>
             <button mat-button (click)="goToDashboard()">Dashboard</button>
           </div>

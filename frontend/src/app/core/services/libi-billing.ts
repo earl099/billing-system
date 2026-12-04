@@ -71,6 +71,12 @@ export interface LibiSavePayload {
   }>>
 }
 
+export interface LibiLetterResponse {
+  documentId: string
+  editUrl: string
+  fileName: string
+}
+
 @Injectable({ providedIn: 'root' })
 export class LibiBilling {
   private http = inject(HttpClient)
@@ -88,5 +94,9 @@ export class LibiBilling {
 
   async saveTables(fileId: string, payload: LibiSavePayload): Promise<any> {
     return firstValueFrom(this.http.patch<any>(`${this.apiUrl}/editor/libi/${fileId}/save`, payload))
+  }
+
+  async generateLetter(fileId: string, year: number, month: number): Promise<LibiLetterResponse> {
+    return firstValueFrom(this.http.post<LibiLetterResponse>(`${this.apiUrl}/editor/libi/${fileId}/letter`, { year, month }))
   }
 }

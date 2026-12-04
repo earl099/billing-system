@@ -113,6 +113,7 @@ export class LibiBillingComponent {
   fileName = signal('')
   sheets = signal<Partial<Record<'office' | 'driver', LibiSheet>>>({})
   periodLabel = signal('')
+  generatingLetter = signal(false)
 
   yearOptions = Array.from({ length: 5 }, (_, i) => DateTime.now().year - 2 + i)
   monthOptions = Array.from({ length: 12 }, (_, i) => ({
@@ -270,6 +271,25 @@ export class LibiBillingComponent {
           ]
         })),
       })),
+    }
+  }
+
+  async generateBillingLetter() {
+    const id = this.fileId()
+    if (!id) {
+      toast.error('No LIBI billing file loaded')
+      return
+    }
+    this.generatingLetter.set(true)
+    try {
+      const result = await this.libiBilling.generateLetter(id, this.selectedYear(), this.selectedMonth())
+      window.open(result.editUrl, '_blank')
+      toast.success('LIBI billing letter generated')
+    } catch (err: any) {
+      console.error(err)
+      toast.error(err?.error?.message || 'Failed to generate LIBI billing letter')
+    } finally {
+      this.generatingLetter.set(false)
     }
   }
 
