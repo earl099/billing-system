@@ -39,6 +39,15 @@ import {
     LIBI_LETTER_TEMPLATE,
     LIBI_AMOUNT_COLUMNS,
 } from '#config/libi.config.js'
+import {
+    LSI_TEMPLATES,
+    LSI_DRAFTS,
+    LSI_TIME_FORMAT,
+    LSI_SHEET,
+    LSI_FIELDS,
+    LSI_LETTER_TEMPLATE,
+    LSI_AMOUNT_COLUMN,
+} from '#config/lsi.config.js'
 
 /** Upper bound for any single throttle/backoff wait */
 const THROTTLE_WAIT_CAP_MS = 60000
@@ -4930,3 +4939,1057 @@ export async function createLibiBillingLetter(req, res) {
     }
 }
 
+
+
+
+// ==========================================
+// LSI BILLING FUNCTIONS
+// ==========================================
+
+function lsiColumnLetter(index) {
+    let s = ""
+    index += 1
+    while (index > 0) {
+        const m = (index - 1) % 26
+        s = String.fromCharCode(65 + m) + s
+        index = Math.floor((index - 1) / 26)
+    }
+    return s
+}
+
+function lsiColumnIndex(letter) {
+    const text = String(letter || "").trim().toUpperCase()
+    let result = 0
+    for (let i = 0; i < text.length; i++) {
+        result = result * 26 + (text.charCodeAt(i) - 64)
+    }
+    return result - 1
+}
+
+function lsiNormalizeHeader(value) {
+    return String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase()
+}
+
+function lsiParseTimeParts(value) {
+    const text = String(value ?? "").trim()
+    if (!text) return null
+    const match = text.match(/^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$/)
+    if (!match) return null
+    return { hours: Number(match[1]), minutes: Number(match[2]), seconds: Number(match[3] ?? "0") }
+}
+
+function lsiTimePartsToMinutes(parts) {
+    return parts.hours * 60 + parts.minutes + parts.seconds / 60
+}
+
+function lsiFormatHms(totalMinutes) {
+    const totalSeconds = Math.max(0, Math.round(Number(totalMinutes || 0) * 60))
+    const hours = Math.floor(totalSeconds / 3600)
+    const minutes = Math.floor((totalSeconds % 3600) / 60)
+    const seconds = totalSeconds % 60
+    return hours + ":" + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0")
+}
+
+function lsiEmployeeKind(name, position) {
+    const hay = ((name || "") + " " + (position || "")).toLowerCase()
+    if (hay.includes("messenger")) return "messenger"
+    if (hay.includes("driver")) return "driver"
+    return null
+}
+
+function lsiFieldsForKind(kind) {
+    return LSI_FIELDS.filter(field => Array.isArray(field.kinds) && field.kinds.includes(kind))
+}
+
+function lsiDetectFieldKey(header, kind) {
+    const h = lsiNormalizeHeader(header)
+    const fields = kind ? lsiFieldsForKind(kind) : LSI_FIELDS
+    for (const field of fields) {
+        if ((field.headerIncludes || []).some(token => h.includes(token))) return field.key
+    }
+    return null
+}
+
+
+function lsiDisplayRule(kind, fieldKey) {
+    if (fieldKey === 'undertime') {
+        return { kind: 'minutes', label: 'Total undertime (minutes)', placeholder: '4:00:00 -> 240', storage: 'minutes', numberFormat: '_(* #,##0_);_(* (#,##0);_(* "-"??_);_(@_)' }
+    }
+    if (fieldKey === 'workedDays') {
+        return { kind: 'hmsMinute', label: '[hh]:mm:ss', placeholder: '8:00', storage: 'dayFraction', numberFormat: LSI_TIME_FORMAT }
+    }
+    if (fieldKey === 'regOt') {
+        return { kind: 'hmsMinute', label: '[hh]:mm:ss', placeholder: '0:00:00', storage: 'dayFraction', numberFormat: LSI_TIME_FORMAT }
+    }
+    return { kind: 'hms', label: '[h]:mm:ss', placeholder: '0:00:00', storage: 'dayFraction', numberFormat: LSI_TIME_FORMAT }
+}
+
+function lsiParseDisplayValue(value, kind, fieldKey) {
+    const text = String(value ?? '').trim()
+    if (!text) return null
+    const rule = lsiDisplayRule(kind, fieldKey)
+    const parts = lsiParseTimeParts(text)
+
+    if (rule.kind === 'minutes') {
+        if (parts) return String(Math.round(lsiTimePartsToMinutes(parts)))
+        if (/^\d+(\.\d+)?$/.test(text)) return String(Math.round(Number(text)))
+        throw new Error('Invalid undertime "' + value + '". Expected H:MM:SS or minutes.')
+    }
+
+    if (rule.kind === 'hmsMinute') {
+        if (parts) return lsiFormatHms(Math.floor(lsiTimePartsToMinutes(parts)))
+        if (/^\d+(\.\d+)?$/.test(text)) return lsiFormatHms(Math.floor(Number(text) * 60))
+        throw new Error('Invalid time "' + value + '". Expected H:MM or H:MM:SS.')
+    }
+
+    if (parts) return lsiFormatHms(lsiTimePartsToMinutes(parts))
+    if (/^\d+(\.\d+)?$/.test(text)) return lsiFormatHms(Number(text) * 60)
+    throw new Error('Invalid time "' + value + '". Expected H:MM or H:MM:SS.')
+}
+
+function lsiStorageToDisplay(rawValue, semantic, kind, fieldKey) {
+    if (rawValue === '' || rawValue === null || rawValue === undefined) return ''
+    const numeric = Number(rawValue)
+    if (!Number.isFinite(numeric)) return String(rawValue ?? '')
+    const rule = lsiDisplayRule(kind, fieldKey)
+    const detected = semantic === 'dayFraction' ? 'dayFraction' : 'minutes'
+    const minutes = detected === 'dayFraction' ? numeric * 24 * 60 : numeric
+    if (rule.kind === 'minutes') return String(Math.round(minutes))
+    if (rule.kind === 'hmsMinute') return lsiFormatHms(Math.floor(minutes))
+    return lsiFormatHms(minutes)
+}
+
+function lsiDisplayToStorage(displayValue, kind, fieldKey) {
+    const canonical = lsiParseDisplayValue(displayValue, kind, fieldKey)
+    if (canonical === null) return null
+    const rule = lsiDisplayRule(kind, fieldKey)
+    let minutes = 0
+    if (rule.kind === 'minutes') minutes = Number(canonical)
+    else minutes = lsiTimePartsToMinutes(lsiParseTimeParts(canonical))
+    if (rule.storage === 'minutes') return Math.round(minutes)
+    if (rule.storage === 'hours') return Number((minutes / 60).toFixed(6))
+    return minutes / 1440
+}
+
+function lsiPeriodForMonth(year, month) {
+    const dt = new Date(Date.UTC(year, month - 1, 1))
+    const monthName = dt.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prev = new Date(Date.UTC(year, month - 2, 1))
+    const prevMonthName = prev.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prevYear = prev.getUTCFullYear()
+    return {
+        month,
+        year,
+        monthName,
+        shortMonth: dt.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }),
+        label: prevMonthName + ' 26 - ' + monthName + ' 25, ' + year,
+        billingPeriodText: 'FOR THE PERIOD OF ' + prevMonthName + ' 26 - ' + monthName + ' 25, ' + year,
+        prevMonthName,
+        prevYear,
+    }
+}
+
+function lsiPayrollPeriods(year, month) {
+    const dt = new Date(Date.UTC(year, month - 1, 1))
+    const monthName = dt.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    const prev = new Date(Date.UTC(year, month - 2, 1))
+    const prevMonthName = prev.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+    return {
+        first: prevMonthName + ' 26 - ' + monthName + ' 10, ' + year,
+        second: monthName + ' 11-25',
+    }
+}
+
+function lsiSoaNo(year, month) {
+    const mm = String(month).padStart(2, '0')
+    return 'LSI-DMS-' + year + '-' + mm + '-25'
+}
+
+function lsiSheetName(monthName, year) {
+    return monthName + ' ' + year
+}
+
+function lsiDetectPayrollPeriodColumn(headerRow, headerValues) {
+    for (let c = 0; c < Math.max(headerRow?.length || 0, headerValues?.length || 0); c++) {
+        const h = lsiNormalizeHeader(headerRow?.[c] ?? headerValues?.[c])
+        if (h.includes('payroll period') || (h.includes('payroll') && h.includes('period'))) return c
+    }
+    return null
+}
+
+function lsiDetectNameColumn(headerRow, headerValues) {
+    for (let c = 0; c < Math.max(headerRow?.length || 0, headerValues?.length || 0); c++) {
+        const h = lsiNormalizeHeader(headerRow?.[c] ?? headerValues?.[c])
+        if (h === 'name' || h === 'employee name' || h === 'employee' || h.includes('employee name')) return c
+    }
+    return null
+}
+
+function lsiDetectPositionColumn(headerRow, headerValues) {
+    for (let c = 0; c < Math.max(headerRow?.length || 0, headerValues?.length || 0); c++) {
+        const h = lsiNormalizeHeader(headerRow?.[c] ?? headerValues?.[c])
+        if (h === 'position' || h === 'designation' || h === 'job title' || h.includes('position')) return c
+    }
+    return null
+}
+
+function lsiClassifyPayrollPeriod(value) {
+    const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+    if (!text) return null
+    if (/\b26\b/.test(text) && /\b10\b/.test(text)) return 'first'
+    if (/\b11\b/.test(text) && /\b25\b/.test(text)) return 'second'
+    return null
+}
+
+async function lsiFindItemByName(siteId, folderPath, name) {
+    const res = await graphRequest('GET', '/sites/' + siteId + '/drive/root:/' + folderPath + ':/children')
+    return res.data.value.find(item => item.name === name)
+}
+
+async function lsiGetOrCreateFolder(siteId, folderPath) {
+    try {
+        const res = await graphRequest('GET', '/sites/' + siteId + '/drive/root:/' + folderPath)
+        return res.data
+    } catch (err) {
+        if (err?.response?.status !== 404) throw err
+        const parts = folderPath.split('/').filter(Boolean)
+        let parentId = null
+        let currentPath = ''
+        for (const part of parts) {
+            currentPath += '/' + part
+            try {
+                const existing = await graphRequest('GET', '/sites/' + siteId + '/drive/root:' + currentPath)
+                parentId = existing.data.id
+            } catch (innerErr) {
+                if (innerErr?.response?.status !== 404) throw innerErr
+                const parent = parentId
+                    ? await graphRequest('GET', '/sites/' + siteId + '/drive/items/' + parentId)
+                    : await graphRequest('GET', '/sites/' + siteId + '/drive/root')
+                const created = await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + parent.data.id + '/children', {
+                    name: part,
+                    folder: {},
+                    '@microsoft.graph.conflictBehavior': 'fail',
+                })
+                parentId = created.data.id
+            }
+        }
+        const finalRes = await graphRequest('GET', '/sites/' + siteId + '/drive/root:/' + folderPath)
+        return finalRes.data
+    }
+}
+
+async function lsiCopyWorkbookFile(siteId, sourceItemId, destFolderId, fileName) {
+    await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + sourceItemId + '/copy', {
+        name: fileName,
+        parentReference: { id: destFolderId },
+    }, { validateStatus: s => s === 202 })
+
+    for (let i = 0; i < 15; i++) {
+        await new Promise(r => setTimeout(r, 1500))
+        const children = await graphRequest('GET', '/sites/' + siteId + '/drive/items/' + destFolderId + '/children')
+        const found = children.data.value.find(f => f.name === fileName)
+        if (found) return found
+    }
+    throw new Error('Copied workbook ' + fileName + ' not found')
+}
+
+async function lsiListWorksheets(siteId, fileId, sessionId) {
+    const res = await graphRequest('GET', '/sites/' + siteId + '/drive/items/' + fileId + '/workbook/worksheets', null, {
+        headers: sessionId ? { 'workbook-session-id': sessionId } : {},
+    })
+    return res.data.value || []
+}
+
+async function lsiGetUsedRange(siteId, fileId, sheetName, sessionId) {
+    return graphRequest('GET', "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')/usedRange(valuesOnly=false)", null, {
+        headers: sessionId ? { 'workbook-session-id': sessionId } : {},
+    })
+}
+
+async function lsiGetRange(siteId, fileId, sheetName, address, select, sessionId) {
+    const suffix = select ? '?$select=' + select : ''
+    return graphRequest(
+        'GET',
+        "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')/range(address='" + address + "')" + suffix,
+        null,
+        { headers: sessionId ? { 'workbook-session-id': sessionId } : {} }
+    )
+}
+
+async function lsiPatchRange(siteId, fileId, sheetName, address, body, sessionId) {
+    return graphRequest(
+        'PATCH',
+        "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')/range(address='" + address + "')",
+        body,
+        { headers: sessionId ? { 'workbook-session-id': sessionId } : {} }
+    )
+}
+
+async function lsiManualCopyWorksheet(siteId, fileId, sourceSheetName, newSheetName, sessionId) {
+    const headers = sessionId ? { 'workbook-session-id': sessionId } : {}
+    const addRes = await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + fileId + '/workbook/worksheets/add', { name: newSheetName }, { headers })
+    const used = await lsiGetUsedRange(siteId, fileId, sourceSheetName, sessionId)
+    const address = String(used.data.address || '').split('!')[1]
+    if (!address) return addRes.data
+
+    const rowCount = used.data.rowCount || 0
+    const colCount = used.data.columnCount || 0
+    const rowStart = (used.data.rowIndex || 0) + 1
+    const colStart = (used.data.columnIndex || 0) + 1
+    const chunkRows = 20
+
+    for (let r = 0; r < rowCount; r += chunkRows) {
+        const rows = Math.min(chunkRows, rowCount - r)
+        const startRow = rowStart + r
+        const endRow = startRow + rows - 1
+        const startCol = lsiColumnLetter(colStart - 1)
+        const endCol = lsiColumnLetter(colStart + colCount - 2)
+        const chunkAddress = startCol + startRow + ':' + endCol + endRow
+        const chunk = await lsiGetRange(siteId, fileId, sourceSheetName, chunkAddress, 'values,formulas,numberFormat', sessionId)
+        await lsiPatchRange(siteId, fileId, newSheetName, chunkAddress, {
+            values: chunk.data.values,
+            formulas: chunk.data.formulas,
+            numberFormat: chunk.data.numberFormat,
+        }, sessionId)
+    }
+
+    for (let c = 0; c < colCount; c++) {
+        const colLetter = lsiColumnLetter(colStart - 1 + c)
+        const colAddress = colLetter + ':' + colLetter
+        try {
+            const srcFormat = await graphRequest('GET', "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sourceSheetName) + "')/range(address='" + colAddress + "')/format?$select=columnWidth", null, { headers })
+            const columnWidth = srcFormat.data?.columnWidth
+            if (typeof columnWidth === 'number') {
+                await graphRequest('PATCH', "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(newSheetName) + "')/range(address='" + colAddress + "')/format", { columnWidth }, { headers })
+            }
+        } catch { /* best effort */ }
+    }
+
+    for (let r = 0; r < rowCount; r++) {
+        const rowNumber = rowStart + r
+        const rowAddress = rowNumber + ':' + rowNumber
+        try {
+            const srcFormat = await graphRequest('GET', "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sourceSheetName) + "')/range(address='" + rowAddress + "')/format?$select=rowHeight", null, { headers })
+            const rowHeight = srcFormat.data?.rowHeight
+            if (typeof rowHeight === 'number') {
+                await graphRequest('PATCH', "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(newSheetName) + "')/range(address='" + rowAddress + "')/format", { rowHeight }, { headers })
+            }
+        } catch { /* best effort */ }
+    }
+
+    // shortcut: manual copy preserves values/formulas/number formats and column/row sizes; cell-level fills/fonts/borders/merges may differ from template.
+    return addRes.data
+}
+
+async function lsiCopyWorksheetViaOfficeScript(siteId, fileId, sourceSheetName, newSheetName) {
+    const webhookUrl = process.env.LSI_COPY_WORKSHEET_WEBHOOK_URL
+    if (!webhookUrl) return null
+
+    const res = await axios.post(webhookUrl, {
+        siteId,
+        fileId,
+        sourceSheetName,
+        newSheetName,
+    }, {
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 120000,
+        validateStatus: () => true,
+    })
+
+    if (res.status < 200 || res.status >= 300) {
+        const detail = typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
+        throw new Error('LSI Office Script copy failed (' + res.status + '): ' + detail)
+    }
+    return res.data
+}
+
+async function lsiCopyWorksheet(siteId, fileId, sourceSheetName, newSheetName, sessionId) {
+    const headers = sessionId ? { 'workbook-session-id': sessionId } : {}
+    const source = encodeURIComponent(sourceSheetName)
+    const body = { name: newSheetName }
+    const paths = [
+        "https://graph.microsoft.com/v1.0/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + source + "')/copy",
+        "https://graph.microsoft.com/beta/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + source + "')/copy",
+    ]
+
+    let lastErr
+    for (const path of paths) {
+        try {
+            const res = await graphRequest('POST', path, body, { headers })
+            return res.data
+        } catch (err) {
+            lastErr = err
+            const status = err?.response?.status
+            const message = err?.response?.data?.error?.message || ''
+            if (status === 400 || status === 404 || /segment 'copy'/i.test(message) || /not found/i.test(message)) {
+                continue
+            }
+            throw err
+        }
+    }
+
+    try {
+        const scriptResult = await lsiCopyWorksheetViaOfficeScript(siteId, fileId, sourceSheetName, newSheetName)
+        if (scriptResult) return scriptResult
+    } catch (err) {
+        console.error('[LSI] Office Script worksheet copy failed:', err?.message || err)
+        throw err
+    }
+
+    console.warn('[LSI] worksheet copy endpoint unavailable, falling back to manual copy:', lastErr?.response?.data?.error?.message || lastErr?.message)
+    return lsiManualCopyWorksheet(siteId, fileId, sourceSheetName, newSheetName, sessionId)
+}
+
+async function lsiMoveWorksheetToEnd(siteId, fileId, sheetName, sessionId) {
+    const headers = sessionId ? { 'workbook-session-id': sessionId } : {}
+    const worksheets = await lsiListWorksheets(siteId, fileId, sessionId)
+    const idx = worksheets.findIndex(w => w.name.toLowerCase() === String(sheetName).toLowerCase())
+    if (idx === -1) return
+    const endPosition = Math.max(worksheets.length - 1, 0)
+    if (idx === endPosition) return
+    await graphRequest(
+        'PATCH',
+        "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')",
+        { position: endPosition },
+        { headers, validateStatus: s => s >= 200 && s < 300 || s === 404 }
+    )
+}
+
+async function lsiDeleteWorksheet(siteId, fileId, sheetName, sessionId) {
+    return graphRequest('DELETE', "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')", null, {
+        headers: sessionId ? { 'workbook-session-id': sessionId } : {},
+        validateStatus: s => s >= 200 && s < 300 || s === 404,
+    })
+}
+
+async function lsiClearWorksheetInputs(siteId, fileId, sheetName, sessionId) {
+    const cfg = LSI_SHEET
+    if (cfg?.soaAddress) {
+        await lsiPatchRange(siteId, fileId, sheetName, cfg.soaAddress, { values: [[null]] }, sessionId)
+    }
+
+    const usedRes = await lsiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const used = usedRes.data
+    const formulas = used.formulas || []
+    const values = used.values || []
+    const rowIndex = used.rowIndex || 0
+    const colIndex = used.columnIndex || 0
+    const headerRowIdx = (cfg?.headerRow || 7) - 1 - rowIndex
+    if (headerRowIdx < 0 || headerRowIdx >= formulas.length) return
+
+    const headerRow = formulas[headerRowIdx] || []
+    const headerValues = values[headerRowIdx] || []
+    const fieldColumns = []
+    for (let c = 0; c < Math.max(headerRow.length, headerValues.length); c++) {
+        const key = lsiDetectFieldKey(headerRow[c] ?? headerValues[c], null)
+        if (key && !fieldColumns.includes(c)) fieldColumns.push(c)
+    }
+    if (fieldColumns.length === 0) return
+
+    // LSI 4-row block: rows 1/3 are formatted/formula rows; rows 2/4 are user-input rows.
+    // Clear only non-formula cells in managed input columns so row 2/4 start blank on generation.
+    const addresses = []
+    for (let r = headerRowIdx + 1; r < formulas.length; r++) {
+        const rowFormulas = formulas[r] || []
+        for (const col of fieldColumns) {
+            const formula = rowFormulas[col]
+            if (typeof formula === 'string' && formula.startsWith('=')) continue
+            addresses.push(lsiColumnLetter(colIndex + col) + String(rowIndex + r + 1))
+        }
+    }
+
+    const unique = [...new Set(addresses)]
+    for (let i = 0; i < unique.length; i += 20) {
+        const chunk = unique.slice(i, i + 20)
+        const requests = chunk.map((address, idx) => ({
+            id: 'clear-' + (i + idx),
+            method: 'PATCH',
+            url: "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')/range(address='" + address + "')",
+            headers: { 'Content-Type': 'application/json' },
+            body: { values: [[null]] },
+        }))
+        await graphBatchRequest(requests, sessionId)
+    }
+}
+
+async function lsiUpdatePayrollPeriods(siteId, fileId, sheetName, year, month, sessionId) {
+    const usedRes = await lsiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const used = usedRes.data
+    const values = used.values || []
+    const formulas = used.formulas || []
+    const rowIndex = used.rowIndex || 0
+    const colIndex = used.columnIndex || 0
+    const cfg = LSI_SHEET
+    const headerRowNumber = cfg?.headerRow || 7
+    const headerRowIdx = headerRowNumber - 1 - rowIndex
+    if (headerRowIdx < 0 || headerRowIdx >= values.length) return
+
+    const headerRow = formulas[headerRowIdx] || values[headerRowIdx] || []
+    const headerValues = values[headerRowIdx] || []
+    let ppCol = lsiDetectPayrollPeriodColumn(headerRow, headerValues)
+    const nameCol = lsiDetectNameColumn(headerRow, headerValues) ?? 2
+    if (ppCol === null) {
+        const fallback = values[headerRowIdx + 1] || []
+        const c4 = String(fallback[4] ?? '').trim()
+        const c3 = String(fallback[3] ?? '').trim()
+        if (c4 && !/^\d+(\.\d+)?$/.test(c4)) ppCol = 4
+        else if (c3 && !/^\d+(\.\d+)?$/.test(c3)) ppCol = 3
+        else ppCol = 4
+    }
+
+    const periods = lsiPayrollPeriods(year, month)
+    const updates = []
+    const seen = new Set()
+    let slot = 0
+    let lastPayrollRow = -10
+
+    for (let r = headerRowIdx + 1; r < values.length; r++) {
+        const row = values[r] || []
+        const fRow = formulas[r] || []
+        const name = String(row[nameCol] ?? row[2] ?? row[1] ?? '').trim()
+        const isNamedPayrollRow = !!name && !/^name$/i.test(name) && !/^total/i.test(name)
+
+        const raw = row[ppCol]
+        const ppText = String(raw ?? '').replace(/\s+/g, ' ').trim()
+        const classified = lsiClassifyPayrollPeriod(ppText)
+        const looksLikePayrollRow = classified !== null || /\b\d{1,2}\s*-\s*\d{1,2}\b/.test(ppText)
+        if (!looksLikePayrollRow) continue
+        if (!isNamedPayrollRow && r !== lastPayrollRow + 2) continue
+        if (typeof fRow[ppCol] === 'string' && fRow[ppCol].startsWith('=')) continue
+
+        const address = lsiColumnLetter(colIndex + ppCol) + String(rowIndex + r + 1)
+        if (seen.has(address)) continue
+        seen.add(address)
+
+        const desired = slot % 2 === 0 ? periods.first : periods.second
+        slot += 1
+        lastPayrollRow = r
+        if (ppText === desired) continue
+        updates.push({ address, value: desired })
+    }
+
+    for (let i = 0; i < updates.length; i += 20) {
+        const chunk = updates.slice(i, i + 20)
+        const requests = chunk.map((u, idx) => ({
+            id: 'pp-' + (i + idx),
+            method: 'PATCH',
+            url: "/sites/" + siteId + "/drive/items/" + fileId + "/workbook/worksheets('" + encodeURIComponent(sheetName) + "')/range(address='" + u.address + "')",
+            headers: { 'Content-Type': 'application/json' },
+            body: { values: [[u.value]] },
+        }))
+        await graphBatchRequest(requests, sessionId)
+    }
+}
+
+async function lsiInspectWorksheet(siteId, fileId, sheetName, sessionId) {
+    const usedRes = await lsiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const used = usedRes.data
+    const address = String(used.address || '').split('!')[1]
+    const formulas = used.formulas || []
+    const values = used.values || []
+    const numberFormats = used.numberFormat || []
+    const rowIndex = used.rowIndex || 0
+    const colIndex = used.columnIndex || 0
+
+    const cfg = LSI_SHEET
+    const headerRowNumber = cfg?.headerRow || 7
+    const headerRowIdx = headerRowNumber - 1 - rowIndex
+    const headerRow = formulas[headerRowIdx] || values[headerRowIdx] || []
+    const headerValues = values[headerRowIdx] || []
+
+    const nameCol = lsiDetectNameColumn(headerRow, headerValues) ?? 2
+    const positionCol = lsiDetectPositionColumn(headerRow, headerValues) ?? (nameCol === 2 ? 3 : 1)
+    const payrollPeriodCol = lsiDetectPayrollPeriodColumn(headerRow, headerValues)
+
+    const rows = []
+    let lastPairRow = -10
+    let lastPairName = ''
+    let lastPairPosition = ''
+    for (let r = 0; r < formulas.length; r++) {
+        const excelRow = rowIndex + r + 1
+        const rowValues = values[r] || []
+        const rowFormulas = formulas[r] || []
+        const rawName = String(rowValues[nameCol] ?? rowValues[2] ?? rowValues[1] ?? '').trim()
+        const rawPosition = String(rowValues[positionCol] ?? rowValues[3] ?? rowValues[2] ?? '').trim()
+
+        let name = rawName
+        let position = rawPosition
+        if (!name || /^name$/i.test(name) || /^total/i.test(name)) {
+            if (r === lastPairRow + 2 && lastPairName) {
+                name = lastPairName
+                if (!position) position = lastPairPosition
+            }
+        }
+
+        const kind = lsiEmployeeKind(name, position)
+        if (!kind) continue
+
+        const inputs = {}
+        let hasInput = false
+        const allowedFields = lsiFieldsForKind(kind)
+
+        for (const field of allowedFields) {
+            let col = undefined
+            for (let c = 0; c < Math.max(headerRow.length, headerValues.length); c++) {
+                const key = lsiDetectFieldKey(headerRow[c] ?? headerValues[c], kind)
+                if (key === field.key) { col = c; break }
+            }
+            if (col === undefined) continue
+            const below = r + 1
+            if (below >= formulas.length) continue
+            const amountFormula = rowFormulas[col]
+            const inputFormula = formulas[below]?.[col]
+            const isAmountFormula = typeof amountFormula === 'string' && amountFormula.startsWith('=')
+            const isInputCell = !((typeof inputFormula === 'string') && inputFormula.startsWith('='))
+            if (!isAmountFormula || !isInputCell) continue
+            const inputAddress = lsiColumnLetter(colIndex + col) + String(rowIndex + below + 1)
+            const raw = values[below]?.[col]
+            const nf = numberFormats[below]?.[col]
+            const amountFormulaText = typeof amountFormula === 'string' ? amountFormula : ''
+            const isDayFraction = /\*\s*24\b|\*\s*\(\s*[^)]*\*?\s*24/.test(amountFormulaText)
+            const semantic = isDayFraction ? 'dayFraction' : 'minutes'
+            const displayRule = lsiDisplayRule(kind, field.key)
+            inputs[field.key] = {
+                address: inputAddress,
+                value: lsiStorageToDisplay(raw, semantic, kind, field.key),
+                rawValue: raw,
+                numberFormat: nf,
+                amountRow: excelRow,
+                amountAddress: lsiColumnLetter(colIndex + col) + String(excelRow),
+                semantic,
+                displayKind: displayRule.kind,
+            }
+            hasInput = true
+        }
+
+        if (!hasInput) continue
+
+        const payrollPeriodValue = payrollPeriodCol !== null
+            ? rowValues[payrollPeriodCol]
+            : (rowValues[4] ?? rowValues[3])
+        rows.push({
+            row: excelRow,
+            name,
+            position,
+            payrollPeriod: String(payrollPeriodValue ?? '').trim(),
+            employeeKind: kind,
+            inputs,
+        })
+        lastPairRow = r
+        lastPairName = name
+        lastPairPosition = position
+    }
+
+    let billingPeriod = ''
+    let soa = ''
+    if (cfg?.billingPeriodAddress) {
+        const bp = await lsiGetRange(siteId, fileId, sheetName, cfg.billingPeriodAddress, 'values', sessionId)
+        billingPeriod = String(bp.data.values?.[0]?.[0] ?? '').trim()
+    }
+    if (cfg?.soaAddress) {
+        const sn = await lsiGetRange(siteId, fileId, sheetName, cfg.soaAddress, 'values', sessionId)
+        soa = String(sn.data.values?.[0]?.[0] ?? '').trim()
+    }
+
+    const fieldColumns = {}
+    for (const field of LSI_FIELDS) {
+        for (let c = 0; c < Math.max(headerRow.length, headerValues.length); c++) {
+            const key = lsiDetectFieldKey(headerRow[c] ?? headerValues[c], null)
+            if (key === field.key && fieldColumns[key] === undefined) fieldColumns[key] = lsiColumnLetter(colIndex + c)
+        }
+    }
+
+    return {
+        name: sheetName,
+        address,
+        headerRow: headerRowNumber,
+        billingPeriod,
+        soa,
+        rows,
+        fieldColumns,
+    }
+}
+
+async function lsiGetAmountTotal(siteId, fileId, sheetName, sessionId, amountColumnLetter) {
+    const usedRes = await lsiGetUsedRange(siteId, fileId, sheetName, sessionId)
+    const values = usedRes.data?.values || []
+    const colIndex = Number(usedRes.data?.columnIndex || 0)
+    const amountCol = lsiColumnIndex(amountColumnLetter) - colIndex
+
+    const numericCandidates = []
+    let totalRowAmount = null
+    for (let r = 0; r < values.length; r++) {
+        const row = values[r] || []
+        const rowHasTotal = row.some(cell => /total/i.test(String(cell ?? '')))
+        const amountValue = amountCol >= 0 && amountCol < row.length ? row[amountCol] : null
+        if (typeof amountValue === 'number' && Number.isFinite(amountValue)) {
+            numericCandidates.push(amountValue)
+            if (rowHasTotal) totalRowAmount = amountValue
+        } else if (amountCol < 0) {
+            const numericCells = row.filter(cell => typeof cell === 'number' && Number.isFinite(cell))
+            if (numericCells.length && rowHasTotal) {
+                totalRowAmount = numericCells[numericCells.length - 1]
+            }
+        }
+    }
+
+    if (totalRowAmount !== null) return totalRowAmount
+    if (numericCandidates.length) return numericCandidates[numericCandidates.length - 1]
+    throw new Error('Amount total not found in ' + sheetName)
+}
+
+function lsiNumberToWords(amount) {
+    const value = Number(amount)
+    if (!Number.isFinite(value)) throw new Error('Invalid amount for words conversion')
+
+    const negative = value < 0
+    const absolute = Math.abs(value)
+    const pesos = Math.floor(absolute + 1e-9)
+    const centavos = Math.round((absolute - pesos) * 100)
+
+    const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine']
+    const teens = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen']
+    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety']
+    const scales = ['', 'Thousand', 'Million', 'Billion', 'Trillion']
+
+    const convertHundreds = (n) => {
+        const parts = []
+        const hundreds = Math.floor(n / 100)
+        const remainder = n % 100
+        if (hundreds) parts.push(ones[hundreds] + ' Hundred')
+        if (remainder >= 20) {
+            const ten = Math.floor(remainder / 10)
+            const one = remainder % 10
+            parts.push(tens[ten] + (one ? '-' + ones[one] : ''))
+        } else if (remainder >= 10) {
+            parts.push(teens[remainder - 10])
+        } else if (remainder > 0) {
+            parts.push(ones[remainder])
+        }
+        return parts.join(' ')
+    }
+
+    const convertInteger = (n) => {
+        if (n === 0) return 'Zero'
+        const groups = []
+        let remaining = n
+        while (remaining > 0) {
+            groups.push(remaining % 1000)
+            remaining = Math.floor(remaining / 1000)
+        }
+        const words = []
+        for (let i = groups.length - 1; i >= 0; i--) {
+            if (groups[i] === 0) continue
+            const groupWords = convertHundreds(groups[i])
+            if (i > 0) words.push((groupWords + ' ' + scales[i]).trim())
+            else words.push(groupWords)
+        }
+        return words.join(' ').trim()
+    }
+
+    const pesoWords = convertInteger(pesos)
+    const centavoText = String(centavos).padStart(2, '0')
+    const result = pesoWords + ' Pesos and ' + centavoText + '/100'
+    return negative ? 'Negative ' + result : result
+}
+
+async function lsiResolveYearWorkbook(siteId, year, month) {
+    const templatesFolder = 'Templates/lsi'
+    const draftsFolder = 'BillingLetterDrafts/lsi'
+    await lsiGetOrCreateFolder(siteId, templatesFolder)
+    await lsiGetOrCreateFolder(siteId, draftsFolder)
+
+    const templateName = LSI_TEMPLATES.billing(year)
+    let template = await lsiFindItemByName(siteId, templatesFolder, templateName)
+
+    if (!template && month === 1) {
+        const prevYear = year - 1
+        const prevName = LSI_TEMPLATES.billing(prevYear)
+        const prev = await lsiFindItemByName(siteId, templatesFolder, prevName)
+        if (!prev) throw new Error('Previous year LSI template ' + prevName + ' not found')
+
+        const drafts = await lsiGetOrCreateFolder(siteId, draftsFolder)
+        const archiveName = LSI_DRAFTS.previousYearArchive(prevYear)
+        const existingArchive = await lsiFindItemByName(siteId, draftsFolder, archiveName)
+        if (!existingArchive) {
+            await lsiCopyWorkbookFile(siteId, prev.id, drafts.id, archiveName)
+        }
+
+        const templates = await lsiGetOrCreateFolder(siteId, templatesFolder)
+        template = await lsiCopyWorkbookFile(siteId, prev.id, templates.id, templateName)
+
+        const session = await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + template.id + '/workbook/createSession', { persistChanges: true })
+        const sessionId = session.data.id
+        try {
+            const worksheets = await lsiListWorksheets(siteId, template.id, sessionId)
+            const visible = worksheets.filter(w => w.visibility === 'Visible')
+            const source = visible[visible.length - 1]
+            if (!source) throw new Error('LSI template must contain at least one worksheet')
+            const name = lsiSheetName('January', year)
+            await lsiCopyWorksheet(siteId, template.id, source.name, name, sessionId)
+            await lsiClearWorksheetInputs(siteId, template.id, name, sessionId)
+            await lsiMoveWorksheetToEnd(siteId, template.id, name, sessionId)
+            await lsiPatchRange(siteId, template.id, name, LSI_SHEET.billingPeriodAddress, { values: [[lsiPeriodForMonth(year, 1).billingPeriodText]] }, sessionId)
+            await lsiPatchRange(siteId, template.id, name, LSI_SHEET.soaAddress, { values: [[lsiSoaNo(year, 1)]] }, sessionId)
+            await lsiUpdatePayrollPeriods(siteId, template.id, name, year, 1, sessionId)
+            for (const ws of visible) {
+                await lsiDeleteWorksheet(siteId, template.id, ws.name, sessionId)
+            }
+            await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + template.id + '/workbook/application/calculate', { calculationType: 'Full' }, { headers: { 'workbook-session-id': sessionId } })
+        } finally {
+            await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + template.id + '/workbook/closeSession', null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+    }
+
+    if (!template) throw new Error('LSI template ' + templateName + ' not found in Templates/lsi')
+    return template
+}
+
+async function lsiEnsureMonthWorksheet(siteId, fileId, year, month) {
+    const period = lsiPeriodForMonth(year, month)
+    const session = await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + fileId + '/workbook/createSession', { persistChanges: true })
+    const sessionId = session.data.id
+    try {
+        const worksheets = await lsiListWorksheets(siteId, fileId, sessionId)
+        const visible = worksheets.filter(w => w.visibility === 'Visible')
+        const source = visible[visible.length - 1]
+        if (!source) throw new Error('LSI workbook must contain at least one worksheet')
+
+        const targetName = lsiSheetName(period.monthName, year)
+        const exists = visible.find(v => v.name.toLowerCase() === targetName.toLowerCase())
+        if (!exists) {
+            await lsiCopyWorksheet(siteId, fileId, source.name, targetName, sessionId)
+            await lsiClearWorksheetInputs(siteId, fileId, targetName, sessionId)
+            await lsiMoveWorksheetToEnd(siteId, fileId, targetName, sessionId)
+        }
+
+        await lsiPatchRange(siteId, fileId, targetName, LSI_SHEET.billingPeriodAddress, { values: [[period.billingPeriodText]] }, sessionId)
+        await lsiPatchRange(siteId, fileId, targetName, LSI_SHEET.soaAddress, { values: [[lsiSoaNo(year, month)]] }, sessionId)
+        await lsiUpdatePayrollPeriods(siteId, fileId, targetName, year, month, sessionId)
+
+        await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + fileId + '/workbook/application/calculate', { calculationType: 'Full' }, { headers: { 'workbook-session-id': sessionId } })
+        return { period, sheetName: targetName }
+    } finally {
+        await graphRequest('POST', '/sites/' + siteId + '/drive/items/' + fileId + '/workbook/closeSession', null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+    }
+}
+
+// ==========================================
+// LSI BILLING ROUTE HANDLERS
+// ==========================================
+
+export async function createLsiBilling(req, res) {
+    try {
+        const { year, month } = req.body
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const y = Number(year)
+        const m = Number(month)
+        if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) {
+            return res.status(400).json({ message: 'Invalid year or month' })
+        }
+
+        const workbook = await lsiResolveYearWorkbook(SITE_ID, y, m)
+        const result = await lsiEnsureMonthWorksheet(SITE_ID, workbook.id, y, m)
+
+        res.json({
+            documentId: workbook.id,
+            editUrl: workbook.webUrl,
+            fileName: workbook.name,
+            period: result.period,
+            sheetName: result.sheetName,
+        })
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to create LSI billing' })
+    }
+}
+
+export async function getLsiTables(req, res) {
+    try {
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const { fileId } = req.params
+        const year = Number(req.query.year)
+        const month = Number(req.query.month)
+        if (!Number.isInteger(year) || !Number.isInteger(month)) {
+            return res.status(400).json({ message: 'year and month query parameters are required' })
+        }
+
+        const period = lsiPeriodForMonth(year, month)
+        const session = await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/createSession', { persistChanges: false })
+        const sessionId = session.data.id
+        try {
+            const worksheets = await lsiListWorksheets(SITE_ID, fileId, sessionId)
+            const visible = worksheets.filter(w => w.visibility === 'Visible')
+            const expectedName = lsiSheetName(period.monthName, year)
+            const sheet = visible.find(w => w.name.toLowerCase() === expectedName.toLowerCase()) || visible[visible.length - 1]
+            if (!sheet) throw new Error('LSI worksheet not found')
+            const inspected = await lsiInspectWorksheet(SITE_ID, fileId, sheet.name, sessionId)
+            res.json({ fileId, period, sheet: inspected })
+        } finally {
+            await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/closeSession', null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to read LSI billing tables' })
+    }
+}
+
+export async function saveLsiTables(req, res) {
+    try {
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const { fileId } = req.params
+        const { year, month, sheet } = req.body
+        const y = Number(year)
+        const m = Number(month)
+        if (!Number.isInteger(y) || !Number.isInteger(m) || !sheet || typeof sheet !== 'object') {
+            return res.status(400).json({ message: 'Invalid LSI save payload' })
+        }
+
+        const context = await lsiEnsureMonthWorksheet(SITE_ID, fileId, y, m)
+        const session = await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/createSession', { persistChanges: true })
+        const sessionId = session.data.id
+        try {
+            const sheetName = context.sheetName
+            if (sheet.soa !== undefined) {
+                await lsiPatchRange(SITE_ID, fileId, sheetName, LSI_SHEET.soaAddress, { values: [[String(sheet.soa)]] }, sessionId)
+            }
+            if (sheet.billingPeriod !== undefined) {
+                await lsiPatchRange(SITE_ID, fileId, sheetName, LSI_SHEET.billingPeriodAddress, { values: [[String(sheet.billingPeriod)]] }, sessionId)
+            }
+
+            const rows = Array.isArray(sheet.rows) ? sheet.rows : []
+            for (const row of rows) {
+                const kind = row.employeeKind || lsiEmployeeKind(row.name, row.position)
+                const allowed = new Set(lsiFieldsForKind(kind).map(f => f.key))
+                const inputs = row.inputs || {}
+                for (const field of LSI_FIELDS) {
+                    if (!allowed.has(field.key)) continue
+                    const cell = inputs[field.key]
+                    if (!cell?.address) continue
+                    const rawValue = cell.value
+                    let value = null
+                    const rule = lsiDisplayRule(kind, field.key)
+                    if (rawValue !== null && rawValue !== undefined && String(rawValue).trim() !== '') {
+                        value = lsiDisplayToStorage(rawValue, kind, field.key)
+                    }
+                    await lsiPatchRange(SITE_ID, fileId, sheetName, cell.address, {
+                        values: [[value]],
+                        numberFormat: [[rule.numberFormat]],
+                    }, sessionId)
+                }
+            }
+
+            await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/application/calculate', { calculationType: 'Full' }, { headers: { 'workbook-session-id': sessionId } })
+            res.json({ message: 'LSI billing saved successfully', period: context.period, sheetName: context.sheetName })
+        } finally {
+            await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/closeSession', null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to save LSI billing' })
+    }
+}
+
+export async function createLsiBillingLetter(req, res) {
+    try {
+        const SITE_ID = process.env.SHAREPOINT_SITE_ID
+        const { fileId } = req.params
+        const year = Number(req.body?.year)
+        const month = Number(req.body?.month)
+        if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+            return res.status(400).json({ message: 'Invalid year or month' })
+        }
+
+        const period = lsiPeriodForMonth(year, month)
+        const session = await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/createSession', { persistChanges: false })
+        const sessionId = session.data.id
+
+        let inspected
+        let amount
+        try {
+            const worksheets = await lsiListWorksheets(SITE_ID, fileId, sessionId)
+            const visible = worksheets.filter(w => w.visibility === 'Visible')
+            const expectedName = lsiSheetName(period.monthName, year)
+            const sheet = visible.find(w => w.name.toLowerCase() === expectedName.toLowerCase()) || visible[visible.length - 1]
+            if (!sheet) throw new Error('LSI worksheet not found')
+            inspected = await lsiInspectWorksheet(SITE_ID, fileId, sheet.name, sessionId)
+            amount = await lsiGetAmountTotal(SITE_ID, fileId, sheet.name, sessionId, LSI_AMOUNT_COLUMN)
+        } finally {
+            await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + fileId + '/workbook/closeSession', null, { headers: { 'workbook-session-id': sessionId } }).catch(() => {})
+        }
+
+        const prevDate = new Date(Date.UTC(year, month - 2, 1))
+        const prevMonthName = prevDate.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+        const prevYear = prevDate.getUTCFullYear()
+
+        // shortcut: LSI letter placeholder names/amount column may differ from template; confirm against live LSI-BILLING-LETTER-TEMPLATE.docx.
+        const data = {
+            soaNo: inspected?.soa || lsiSoaNo(year, month),
+            startBillingPeriod: '26 ' + prevMonthName + ' ' + prevYear,
+            endBillingPeriod: '25 ' + period.monthName + ' ' + year,
+            amount: Number(amount).toFixed(2),
+            amountInWords: lsiNumberToWords(amount),
+            billingPeriod: inspected?.billingPeriod || period.billingPeriodText,
+        }
+
+        const today = new Date()
+        const monthNameLong = today.toLocaleString('en-US', { month: 'long' })
+        data.dateCreated = today.getDate() + '-' + monthNameLong + '-' + today.getFullYear()
+
+        const templatesFolder = 'Templates/lsi'
+        const draftsFolder = 'BillingLetterDrafts/lsi'
+        await lsiGetOrCreateFolder(SITE_ID, templatesFolder)
+        const drafts = await lsiGetOrCreateFolder(SITE_ID, draftsFolder)
+
+        const children = await graphRequest('GET', '/sites/' + SITE_ID + '/drive/root:/' + templatesFolder + ':/children')
+        const template = (children.data.value || []).find(item =>
+            String(item.name || '').toLowerCase() === String(LSI_LETTER_TEMPLATE).toLowerCase()
+        )
+        if (!template) throw new Error('LSI billing letter template ' + LSI_LETTER_TEMPLATE + ' not found in ' + templatesFolder)
+
+        const fileName = 'LSI-BILLING-LETTER-' + period.monthName + '-' + year + '.docx'
+
+        const draftChildren = await graphRequest('GET', '/sites/' + SITE_ID + '/drive/root:/' + draftsFolder + ':/children')
+        const existing = (draftChildren.data.value || []).find(item =>
+            String(item.name || '').toLowerCase() === fileName.toLowerCase()
+        )
+        if (existing) {
+            await graphRequest('DELETE', '/sites/' + SITE_ID + '/drive/items/' + existing.id)
+        }
+
+        await graphRequest('POST', '/sites/' + SITE_ID + '/drive/items/' + template.id + '/copy', {
+            name: fileName,
+            parentReference: { id: drafts.id },
+        }, { validateStatus: s => s === 202 })
+
+        let doc = null
+        for (let i = 0; i < 15; i++) {
+            await new Promise(r => setTimeout(r, 1500))
+            const refreshed = await graphRequest('GET', '/sites/' + SITE_ID + '/drive/root:/' + draftsFolder + ':/children')
+            doc = (refreshed.data.value || []).find(item => item.name === fileName)
+            if (doc) break
+        }
+        if (!doc) throw new Error('Copied LSI billing letter not found')
+
+        const fileRes = await graphRequest('GET', '/sites/' + SITE_ID + '/drive/items/' + doc.id + '/content', null, { responseType: 'arraybuffer' })
+        const zip = new PizZip(fileRes.data)
+        const docx = new Docxtemplater(zip, { paragraphLoop: true, linebreaks: true })
+        docx.render(data)
+        const buffer = docx.getZip().generate({ type: 'nodebuffer' })
+
+        await graphRequest('PUT', '/sites/' + SITE_ID + '/drive/items/' + doc.id + '/content', buffer, {
+            headers: {
+                'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            },
+        })
+
+        res.json({
+            documentId: doc.id,
+            editUrl: doc.webUrl,
+            fileName,
+        })
+    } catch (err) {
+        console.error(err?.response?.data || err)
+        res.status(500).json({ message: err?.message || 'Failed to create LSI billing letter' })
+    }
+}

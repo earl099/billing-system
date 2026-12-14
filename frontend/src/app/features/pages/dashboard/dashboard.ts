@@ -148,6 +148,12 @@ export class Dashboard implements OnInit {
       ];
     }
 
+    if (client.code === 'LSI') {
+      return [
+        { label: 'Create LSI Billing', route: '/billing/lsi/billing', icon: 'receipt_long' },
+      ];
+    }
+
     return [
       { label: 'Create Billing Letter', route: `/billing/letter/editor/${code}`, icon: 'description' },
       { label: 'Generate Billing', route: `/billing/${code}/generate`, icon: 'picture_as_pdf' },
