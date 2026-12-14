@@ -62,6 +62,10 @@ import {
     getLibiTables,
     saveLibiTables,
     createLibiBillingLetter,
+    createLsiBilling,
+    getLsiTables,
+    saveLsiTables,
+    createLsiBillingLetter,
 } from "#utils/graphClient.js";
 import { Router } from "express";
 
@@ -171,6 +175,17 @@ graphRouter.get('/editor/libi/:fileId/tables', sharepointFileAccessMiddleware, g
 graphRouter.patch('/editor/libi/:fileId/save', sharepointFileAccessMiddleware, saveLibiTables)
 /** POST /editor/libi/:fileId/letter - Generate LIBI billing letter from saved worksheet data */
 graphRouter.post('/editor/libi/:fileId/letter', sharepointFileAccessMiddleware, createLibiBillingLetter)
+
+// LSI BILLING
+
+/** POST /editor/create/:code/lsi - Create or update LSI year workbook for the selected month */
+graphRouter.post('/editor/create/:code/lsi', clientAccessMiddleware, createLsiBilling)
+/** GET /editor/lsi/:fileId/tables - Read LSI worksheet rows for the selected month */
+graphRouter.get('/editor/lsi/:fileId/tables', sharepointFileAccessMiddleware, getLsiTables)
+/** PATCH /editor/lsi/:fileId/save - Save LSI per-row values */
+graphRouter.patch('/editor/lsi/:fileId/save', sharepointFileAccessMiddleware, saveLsiTables)
+/** POST /editor/lsi/:fileId/letter - Generate LSI billing letter from saved worksheet data */
+graphRouter.post('/editor/lsi/:fileId/letter', sharepointFileAccessMiddleware, createLsiBillingLetter)
 
 // DOF BILLING
 

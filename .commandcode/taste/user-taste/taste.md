@@ -3,6 +3,7 @@
 - Do not rename source worksheet names in timekeeping/billing files; preserve the original worksheet name to avoid replacing scan identifiers and creating duplicate employee entries. Confidence: 0.8
 - Present distinct data categories (e.g., absences vs. undertime) as separate UI sections rather than combining them. Confidence: 0.8
 - Expects data exported to external/source systems to align exactly with the system's documented column order and structure. Confidence: 0.8
+- In LSI billing, a motorized messenger has inputs for worked days, undertime, and reg OT (in addition to the existing driver fields); render and allow saving only those fields for the detected messenger role and keep 4-row block semantics. Confidence: 0.85
 - When exporting row data, do not overwrite columns whose headers contain "total" (formula-only columns). Confidence: 0.8
 - Do not overwrite columns whose values are already supplied by the source/template (e.g., "pay type"), whether or not the header contains "total". Confidence: 0.8
 - Column mapping and formula-index protection should be service-specific (e.g., janitorial vs. operations vs. manpower timekeeping tables). Confidence: 0.7

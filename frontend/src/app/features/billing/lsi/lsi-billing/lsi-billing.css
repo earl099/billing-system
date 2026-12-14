@@ -1,0 +1,14 @@
+.lsi-billing-container { padding: 24px; max-width: 1400px; margin: 0 auto; }
+.lsi-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
+.eyebrow { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #666; }
+.setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; align-items: end; }
+.sheet-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 16px 0; }
+.table-wrap { overflow: auto; border: 1px solid #ddd; border-radius: 8px; }
+.lsi-table { width: 100%; border-collapse: collapse; min-width: 900px; }
+.lsi-table th, .lsi-table td { padding: 8px 10px; border-bottom: 1px solid #e5e5e5; text-align: left; vertical-align: middle; }
+.lsi-table th { position: sticky; top: 0; background: #fafafa; z-index: 1; }
+.time-input { width: 110px; padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; font: inherit; }
+.time-input:disabled { background: #f5f5f5; color: #777; }
+.actions { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.loading-state { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 48px 0; }
+.empty-state { padding: 16px 0; color: #666; }
