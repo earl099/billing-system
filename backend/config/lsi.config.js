@@ -9,7 +9,7 @@
 export const LSI_CLIENT_CODE = 'LSI'
 
 export const LSI_TEMPLATES = {
-  billing: year => `LSI-${year}-BILLING-TEMPLATE.xlsm`,
+  billing: year => `LSI-BILLING-TEMPLATE-${year}.xlsm`,
 }
 
 export const LSI_DRAFTS = {
