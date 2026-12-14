@@ -17,6 +17,8 @@ export const LIBI_DRAFTS = {
   previousYearArchive: year => `BILLING-LIBI-${year}.xlsm`,
 }
 
+export const LIBI_TIME_FORMAT = '[hh]:mm:ss'
+
 export const LIBI_SHEET_ROLES = {
   office: {
     key: 'office',
